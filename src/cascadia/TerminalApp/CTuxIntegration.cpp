@@ -1574,9 +1574,12 @@ namespace winrt::TerminalApp::implementation
             card.Padding(pad);
             card.HorizontalAlignment(HorizontalAlignment::Stretch);
 
-            // Card layout: [left: title/nickname/ports (*)] | [right: url links + gear/split (Auto)]
+            // Card layout: [move grip] | [left: title/nickname/ports (*)] | [right: url links + gear/split (Auto)]
             WUX::Controls::Grid outerGrid;
             {
+                WUX::Controls::ColumnDefinition gripColumn;
+                gripColumn.Width({ 0.0, WUX::GridUnitType::Auto });
+                outerGrid.ColumnDefinitions().Append(gripColumn);
                 WUX::Controls::ColumnDefinition oc0;
                 oc0.Width({ 1.0, WUX::GridUnitType::Star });
                 outerGrid.ColumnDefinitions().Append(oc0);
@@ -1608,6 +1611,95 @@ namespace winrt::TerminalApp::implementation
             CTuxPaneInteraction::Attach(nameRow, [weak = get_weak(), sourceControl, header = winrt::make_weak(card)](const auto& e, auto action) {
                 if (auto self = weak.get()) self->_CTuxDrag({}, sourceControl.get(), header.get(), e, action);
             });
+
+            // Give the grip its own hit surface, independent of title text and badges.
+            WUX::Controls::Border grip;
+            grip.Width(26);
+            grip.Height(34);
+            grip.Margin({ 0, 0, 6, 0 });
+            grip.CornerRadius({ 5, 5, 5, 5 });
+            grip.VerticalAlignment(VerticalAlignment::Center);
+            const auto idle = SolidColorBrush{ Windows::UI::Color{ 24, 128, 150, 180 } };
+            grip.Background(idle);
+            WUX::Controls::StackPanel dots;
+            dots.VerticalAlignment(VerticalAlignment::Center);
+            dots.HorizontalAlignment(HorizontalAlignment::Center);
+            dots.IsHitTestVisible(false);
+            dots.Spacing(3);
+            for (int row = 0; row < 3; ++row)
+            {
+                WUX::Controls::StackPanel pair;
+                pair.Orientation(WUX::Controls::Orientation::Horizontal);
+                pair.Spacing(3);
+                for (int col = 0; col < 2; ++col)
+                {
+                    WUX::Controls::Border dot;
+                    dot.Width(3);
+                    dot.Height(3);
+                    dot.CornerRadius({ 1.5, 1.5, 1.5, 1.5 });
+                    dot.Background(whiteBrush);
+                    pair.Children().Append(dot);
+                }
+                dots.Children().Append(pair);
+            }
+            grip.Child(dots);
+            grip.PointerEntered([](const auto& sender, const auto&) {
+                sender.template as<WUX::Controls::Border>().Background(SolidColorBrush{ Windows::UI::Color{ 100, 70, 145, 240 } });
+            });
+            grip.PointerExited([idle](const auto& sender, const auto&) {
+                sender.template as<WUX::Controls::Border>().Background(idle);
+            });
+            WUX::Controls::ToolTipService::SetToolTip(grip, winrt::box_value(L"끌어서 위치 교환 · 클릭해서 대상 선택"));
+            CTuxPaneInteraction::Attach(grip, [weak = get_weak(), sourceControl, header = winrt::make_weak(card), anchor = winrt::make_weak(grip)](const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action) {
+                const auto page = weak.get();
+                if (!page) return;
+                page->_CTuxDrag({}, sourceControl.get(), header.get(), e, action);
+                if (action != CTuxPaneInteraction::Action::Click) return;
+                const auto tab = page->_GetFocusedTabImpl();
+                const auto source = sourceControl.get();
+                const auto button = anchor.get();
+                if (!tab || !tab->GetRootPane() || !source || !button) return;
+                WUX::Controls::MenuFlyout menu;
+                int position = 0;
+                if (!tab->IsZoomed())
+                {
+                    tab->GetRootPane()->WalkTree([&](const std::shared_ptr<Pane>& leaf) {
+                        const auto ctrl = leaf->GetTerminalControl();
+                        if (!ctrl) return;
+                        ++position;
+                        if (ctrl == source) return;
+                        WUX::Controls::MenuFlyoutItem item;
+                        item.Text(hstring{ std::to_wstring(position) + L"  " + std::wstring{ ctrl.Title() } });
+                        item.Click([weak, sourceControl, dest = winrt::make_weak(ctrl)](auto&&, auto&&) {
+                            const auto self = weak.get();
+                            const auto src = sourceControl.get();
+                            const auto dst = dest.get();
+                            if (!self || !src || !dst) return;
+                            const auto current = self->_GetFocusedTabImpl();
+                            if (!current || !current->GetRootPane()) return;
+                            const auto root = current->GetRootPane();
+                            const auto from = root->_FindPane([&](const auto& p) { return p->GetTerminalControl() == src; });
+                            const auto to = root->_FindPane([&](const auto& p) { return p->GetTerminalControl() == dst; });
+                            if (from && to && current->CTuxSwapPanes(from, to))
+                            {
+                                if (const auto id = from->Id()) current->FocusPane(*id);
+                                self->_CTuxRefreshSessions();
+                            }
+                        });
+                        menu.Items().Append(item);
+                    });
+                }
+                if (!menu.Items().Size())
+                {
+                    WUX::Controls::MenuFlyoutItem info;
+                    info.Text(tab->IsZoomed() ? L"확대를 해제한 후 이동하세요" : L"창을 분할한 후 이동하세요");
+                    info.IsEnabled(false);
+                    menu.Items().Append(info);
+                }
+                menu.ShowAt(button);
+            });
+            outerGrid.Children().Append(grip);
+
             nameRow.DoubleTapped([weak = get_weak(), sourceControl](auto&&, const WUX::Input::DoubleTappedRoutedEventArgs& e) {
                 if (auto self = weak.get())
                 {
@@ -1823,7 +1915,7 @@ namespace winrt::TerminalApp::implementation
                 sp.Children().Append(portsRow);
             }
 
-            WUX::Controls::Grid::SetColumn(sp, 0);
+            WUX::Controls::Grid::SetColumn(sp, 1);
             outerGrid.Children().Append(sp);
 
             // Right side: [Dev URL | gear] / [Deploy URL | split] — 2x2 grid
@@ -1934,7 +2026,7 @@ namespace winrt::TerminalApp::implementation
                 rightGrid.Children().Append(splitBtn);
             }
 
-            WUX::Controls::Grid::SetColumn(rightGrid, 1);
+            WUX::Controls::Grid::SetColumn(rightGrid, 2);
             outerGrid.Children().Append(rightGrid);
 
             card.Child(outerGrid);
