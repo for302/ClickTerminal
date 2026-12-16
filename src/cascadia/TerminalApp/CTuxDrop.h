@@ -5,10 +5,10 @@
 
 namespace ClickTerminal::Drop
 {
-    // The shell owns a per-connection mailbox. No keystrokes are injected. Only a
+    // The shell owns a per-connection mailbox. Only a
     // PSReadLine idle callback with an empty buffer may consume a fresh request.
-    // Offsets: state (0 free, 1 pending, 2 accepted, 3 failed), input present,
-    // heartbeat, deadline, path/command byte counts, then two UTF-16 strings.
+    // Offsets: state (0 free, 1 pending, 4 folder ready, 3 failed), input present,
+    // heartbeat, deadline, path length, reserved, UTF-16 path. The command stays in the app.
     inline constexpr wchar_t Bootstrap[] = LR"PS( -NoExit -Command "& {
 try {
 Import-Module PSReadLine -ErrorAction Stop;
@@ -23,17 +23,16 @@ $now = [DateTime]::UtcNow.ToFileTimeUtc();
 $v.Write(4,[int]$line.Length); $v.Write(8,[long]$now);
 if ($v.ReadInt32(0) -ne 1) { return };
 if ($line.Length -or $now -gt $v.ReadInt64(16) -or $Host.Name -ne 'ConsoleHost' -or $NestedPromptLevel -gt 0) { throw 'busy' };
-$n = $v.ReadInt32(24); $m = $v.ReadInt32(28);
-if ($n -le 0 -or $m -le 0 -or [long]$n + $m -gt 32736) { throw 'length' };
-$b = [byte[]]::new($n + $m); $null = $v.ReadArray(32,$b,0,$b.Length);
-$dir = [Text.Encoding]::Unicode.GetString($b,0,$n);
-$cmd = [Text.Encoding]::Unicode.GetString($b,$n,$m);
-if ($cmd -match '[\r\n\x00]' -or ![IO.Directory]::Exists($dir)) { throw 'invalid' };
+$n = $v.ReadInt32(24);
+if ($n -le 0 -or $n -gt 32736 -or ($n -band 1)) { throw 'length' };
+$b = [byte[]]::new($n); $null = $v.ReadArray(32,$b,0,$n);
+$dir = [Text.Encoding]::Unicode.GetString($b);
+if (![IO.Directory]::Exists($dir)) { throw 'invalid' };
 if ($v.ReadInt32(0) -ne 1 -or [DateTime]::UtcNow.ToFileTimeUtc() -gt $v.ReadInt64(16)) { throw 'expired' };
 Microsoft.PowerShell.Management\Set-Location -LiteralPath $dir -ErrorAction Stop;
-[Microsoft.PowerShell.PSConsoleReadLine]::Insert($cmd);
-[Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine();
-$v.Write(8,[long]0); $v.Write(0,[int]2);
+[Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line,[ref]$cursor);
+if ($line.Length -or $v.ReadInt32(0) -ne 1 -or [DateTime]::UtcNow.ToFileTimeUtc() -gt $v.ReadInt64(16)) { throw 'busy' };
+$v.Write(8,[DateTime]::UtcNow.ToFileTimeUtc()); $v.Write(0,[int]4);
 } catch { if ($v.ReadInt32(0) -eq 1) { $v.Write(0,[int]3) } }
 } | Out-Null;
 } catch {}
@@ -61,7 +60,7 @@ $v.Write(8,[long]0); $v.Write(0,[int]2);
         volatile LONG state;
         int32_t inputLength;
         int64_t heartbeat, deadline;
-        uint32_t pathBytes, commandBytes;
+        uint32_t pathBytes, reserved;
         wchar_t data[16368];
 
         static int64_t Now()
@@ -75,14 +74,17 @@ $v.Write(8,[long]0); $v.Write(0,[int]2);
             const auto age = Now() - heartbeat;
             return state == 0 && age >= 0 && age < 15000000 && !inputLength;
         }
+        bool CanDispatch() const
+        {
+            const auto now = Now();
+            return state == 4 && now <= deadline && !inputLength && now >= heartbeat && now - heartbeat < 5000000;
+        }
         bool Submit(const std::wstring& path, const std::wstring& command)
         {
-            if (!Ready() || path.empty() || command.empty() || path.size() + command.size() > std::size(data) ||
+            if (!Ready() || path.empty() || command.empty() || path.size() > std::size(data) ||
                 command.find_first_of(L"\r\n\0", 0, 3) != std::wstring::npos) return false;
             pathBytes = static_cast<uint32_t>(path.size() * sizeof(wchar_t));
-            commandBytes = static_cast<uint32_t>(command.size() * sizeof(wchar_t));
             memcpy(data, path.data(), pathBytes);
-            memcpy(data + path.size(), command.data(), commandBytes);
             deadline = Now() + 20000000;
             return InterlockedCompareExchange(&state, 1, 0) == 0;
         }

@@ -385,14 +385,75 @@ namespace winrt::TerminalApp::implementation
         return false;
     }
 
+    static bool CTuxShellHasChild(DWORD pid)
+    {
+        wil::unique_hfile snapshot{ CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (!snapshot || !Process32FirstW(snapshot.get(), &entry)) return true;
+        do
+        {
+            if (entry.th32ParentProcessID == pid) return true;
+        } while (Process32NextW(snapshot.get(), &entry));
+        return GetLastError() != ERROR_NO_MORE_FILES;
+    }
+
+    void TerminalPage::_CTuxHidePreview()
+    {
+        ++_ctuxPreviewGeneration;
+        CTuxDragPreview().Visibility(Visibility::Collapsed);
+        CTuxDragImage().Source(nullptr);
+        CTuxDropHint().Visibility(Visibility::Collapsed);
+    }
+
+    safe_void_coroutine TerminalPage::_CTuxCaptureCard(FrameworkElement card, uint64_t generation)
+    {
+        auto weak = get_weak();
+        try
+        {
+            WUX::Media::Imaging::RenderTargetBitmap bitmap;
+            co_await bitmap.RenderAsync(card);
+            if (auto self = weak.get(); self && self->_ctuxPreviewGeneration == generation && bitmap.PixelWidth() > 0)
+            {
+                self->CTuxDragImage().Source(bitmap);
+                self->CTuxDragLabel().Visibility(Visibility::Collapsed);
+            }
+        }
+        catch (...) {} // An unloaded card or graphics reset leaves the text preview in place.
+    }
+
     void TerminalPage::_CTuxDrag(const std::wstring& projectId, const TermControl& source,
-                                  const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action)
+                                  const FrameworkElement& card, const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action)
     try
     {
         using Action = CTuxPaneInteraction::Action;
         const auto hint = CTuxDropHint();
         hint.Visibility(Visibility::Collapsed);
-        if (action == Action::Cancel || action == Action::Click) return;
+        if (action != Action::Hover || !card) _CTuxHidePreview();
+        if (action == Action::Cancel || action == Action::Click || !card) return;
+        if (action == Action::Hover)
+        {
+            const auto preview = CTuxDragPreview();
+            if (preview.Visibility() != Visibility::Visible)
+            {
+                const double w = std::max(1.0, card.ActualWidth());
+                const double h = std::max(1.0, card.ActualHeight());
+                const double scale = std::min({ 1.0, 340.0 / w, 84.0 / h });
+                _ctuxPreviewWidth = std::min(Root().ActualWidth(), w * scale + 6);
+                _ctuxPreviewHeight = std::max(34.0, h * scale + 6);
+                preview.Width(_ctuxPreviewWidth);
+                preview.Height(_ctuxPreviewHeight);
+                preview.BorderBrush(SolidColorBrush{ CTuxParseHex(source ? L"#82BFFF" : L"#57D9B3") });
+                CTuxDragLabel().Text(source ? L"터미널 위치 교환" : L"프로젝트 이동");
+                CTuxDragLabel().Visibility(Visibility::Visible);
+                preview.Visibility(Visibility::Visible);
+                _CTuxCaptureCard(card, ++_ctuxPreviewGeneration);
+            }
+            const auto pointer = e.GetCurrentPoint(Root()).Position();
+            auto offset = CTuxDragOffset();
+            offset.X(ClickTerminal::PaneGeometry::PreviewOffset(pointer.X, _ctuxPreviewWidth, Root().ActualWidth()));
+            offset.Y(ClickTerminal::PaneGeometry::PreviewOffset(pointer.Y, _ctuxPreviewHeight, Root().ActualHeight()));
+        }
         const bool drop = action == Action::Drop;
         const auto tab = _GetFocusedTabImpl();
         if (!tab || !tab->GetRootPane() || (!source && projectId.empty())) return;
@@ -454,57 +515,47 @@ namespace winrt::TerminalApp::implementation
         {
             _ctuxDragPid = pid;
             _ctuxDragChecked = GetTickCount64();
-            _ctuxDragBusy = true;
-            wil::unique_hfile snapshot{ CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-            PROCESSENTRY32W entry{};
-            entry.dwSize = sizeof(entry);
-            if (snapshot && Process32FirstW(snapshot.get(), &entry))
-            {
-                do
-                {
-                    if (entry.th32ParentProcessID == pid) break;
-                    if (!Process32NextW(snapshot.get(), &entry))
-                    {
-                        _ctuxDragBusy = GetLastError() != ERROR_NO_MORE_FILES;
-                        break;
-                    }
-                } while (true);
-            }
+            _ctuxDragBusy = CTuxShellHasChild(pid);
         }
         if (_ctuxDragBusy) return show(L"#F06B68", L"다른 프로그램이 실행 중이거나 확인할 수 없습니다");
         auto channel = std::make_shared<ClickTerminal::Drop::Channel>(id, pid);
         if (!channel->view) return show(L"#9299AA", L"기본 PowerShell에서만 지원합니다");
         if (!channel->view->Ready()) return show(L"#F06B68", L"빈 프롬프트에서만 시작할 수 있습니다");
         if (!drop) return show(L"#36C897", project->Name + L"\n" + project->AIConfig.DefaultTool + L" 시작");
-        if (!channel->view->Submit(project->FolderPath, _CTuxResolveAICommand(*project)))
+        const auto command = _CTuxResolveAICommand(*project);
+        if (!channel->view->Submit(project->FolderPath, command))
         {
             _ShowControlNoticeDialog(L"AI 시작 실패", L"빈 PowerShell과 한 줄짜리 AI 시작 명령을 확인하세요.");
             return;
         }
 
-        // Commit the project binding only after the shell has accepted the request.
+        // The idle handler only checks PSReadLine and changes directory.
+        // Submit a single line including CR through the same path as the play button.
         DispatcherTimer timer;
-        timer.Interval(std::chrono::milliseconds(80));
+        timer.Interval(std::chrono::milliseconds(25));
         auto token = std::make_shared<winrt::event_token>();
-        *token = timer.Tick([timer, token, channel, weak = get_weak(), id, value = *project](auto&&, auto&&) {
+        *token = timer.Tick([timer, token, channel, weak = get_weak(), id, pid, command, value = *project](auto&&, auto&&) {
             auto& box = *channel->view;
             if (box.state == 1 && ClickTerminal::Drop::Mailbox::Now() <= box.deadline) return;
             timer.Stop();
             timer.Tick(*token);
+            const bool ready = box.CanDispatch() && !CTuxShellHasChild(pid) && box.CanDispatch();
             const auto result = InterlockedExchange(&box.state, 0);
             SecureZeroMemory(box.data, sizeof(box.data));
             if (auto self = weak.get())
             {
-                if (result == 2) self->_CTuxBindDrop(id, value);
-                else self->_ShowControlNoticeDialog(L"AI 시작 취소", L"셸이 입력 중이거나 폴더로 이동할 수 없습니다.");
+                if (ready && result == 4 && self->_CTuxBindDrop(id, pid, value, command)) return;
+                self->_ShowControlNoticeDialog(L"AI 시작 취소", L"셸이 입력 중이거나 폴더로 이동할 수 없습니다.");
             }
         });
         timer.Start();
     }
-    catch (...) { CTuxDropHint().Visibility(Visibility::Collapsed); }
+    catch (...) { _CTuxHidePreview(); }
 
-    void TerminalPage::_CTuxBindDrop(const winrt::guid& id, const ClickTerminal::Project& project)
+    bool TerminalPage::_CTuxBindDrop(const winrt::guid& id, DWORD pid, const ClickTerminal::Project& project, const std::wstring& command)
     {
+        for (const auto& session : _ctuxSessions)
+            if (session.connectionId == id && session.aiRunning) return false;
         for (const auto& tab : _tabs)
         {
             const auto impl = _GetTabImpl(tab);
@@ -514,6 +565,12 @@ namespace winrt::TerminalApp::implementation
                 return ctrl && ctrl.Connection() && ctrl.Connection().SessionId() == id;
             });
             if (!pane) continue;
+            const auto ctrl = pane->GetTerminalControl();
+            if (ctrl.ReadOnly() || impl->TabStatus().IsInputBroadcastActive() ||
+                ctrl.ConnectionState() != ConnectionState::Connected) return false;
+            const auto pty = ctrl.Connection().try_as<ConptyConnection>();
+            if (!pty || GetProcessId(reinterpret_cast<HANDLE>(pty.RootProcessHandle())) != pid) return false;
+            ctrl.SendInput(hstring{ command + L"\r" });
             _CTuxRegisterSession(project.Id, project.AIConfig.DefaultTool, true, true, tab, pane);
             if (auto overlay = _CTuxFindOverlay(tab))
             {
@@ -529,15 +586,16 @@ namespace winrt::TerminalApp::implementation
             }
             if (tab == _GetFocusedTab() && pane->Id()) impl->FocusPane(*pane->Id());
             _CTuxRefreshSessions(true);
-            return;
+            return true;
         }
+        return false;
     }
 
     void TerminalPage::_CTuxStartInputModeWatch()
     {
         auto sidebar = winrt::get_self<implementation::ProjectSidebar>(Sidebar());
-        sidebar->DragProject = [weak = get_weak()](const auto& id, const auto& e, auto action) {
-            if (auto page = weak.get()) page->_CTuxDrag(id, nullptr, e, action);
+        sidebar->DragProject = [weak = get_weak()](const auto& id, const auto& card, const auto& e, auto action) {
+            if (auto page = weak.get()) page->_CTuxDrag(id, nullptr, card, e, action);
         };
         sidebar->FocusSession = [weak = get_weak()](std::wstring id) {
             if (auto page = weak.get()) page->_CTuxFocusSession(id);
@@ -1546,8 +1604,8 @@ namespace winrt::TerminalApp::implementation
                 WUX::Controls::ToolTipService::SetToolTip(nameBlock, winrt::box_value(hstring{ proj->FolderPath }));
             nameRow.Background(SolidColorBrush{ Windows::UI::Color{ 0, 0, 0, 0 } });
             auto sourceControl = winrt::make_weak(slotPane->GetTerminalControl());
-            CTuxPaneInteraction::Attach(nameRow, [weak = get_weak(), sourceControl](const auto& e, auto action) {
-                if (auto self = weak.get()) self->_CTuxDrag({}, sourceControl.get(), e, action);
+            CTuxPaneInteraction::Attach(nameRow, [weak = get_weak(), sourceControl, header = winrt::make_weak(card)](const auto& e, auto action) {
+                if (auto self = weak.get()) self->_CTuxDrag({}, sourceControl.get(), header.get(), e, action);
             });
             nameRow.DoubleTapped([weak = get_weak(), sourceControl](auto&&, const WUX::Input::DoubleTappedRoutedEventArgs& e) {
                 if (auto self = weak.get())

@@ -415,8 +415,12 @@ namespace winrt::TerminalApp::implementation
         void _CTuxMarkAIRunning(const std::shared_ptr<Pane>& pane, const std::wstring& toolId, bool running);
         void _CTuxStartAIFlow(winrt::hstring projectId);
         void _CTuxDrag(const std::wstring& projectId, const winrt::Microsoft::Terminal::Control::TermControl& source,
-                       const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action);
-        void _CTuxBindDrop(const winrt::guid& id, const ClickTerminal::Project& project);
+                       const Windows::UI::Xaml::FrameworkElement& card, const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action);
+        safe_void_coroutine _CTuxCaptureCard(Windows::UI::Xaml::FrameworkElement card, uint64_t generation);
+        void _CTuxHidePreview();
+        uint64_t _ctuxPreviewGeneration{};
+        double _ctuxPreviewWidth{}, _ctuxPreviewHeight{};
+        bool _CTuxBindDrop(const winrt::guid& id, DWORD pid, const ClickTerminal::Project& project, const std::wstring& command);
         uint64_t _ctuxDragChecked{};
         DWORD _ctuxDragPid{};
         bool _ctuxDragBusy{};

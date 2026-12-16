@@ -16,6 +16,13 @@ namespace ClickTerminal::PaneGeometry
         return p.X >= r.X && p.Y >= r.Y && p.X < r.X + r.Width && p.Y < r.Y + r.Height;
     }
 
+    inline double PreviewOffset(double pointer, double size, double limit)
+    {
+        // Stay on the other side of the pointer when close to an edge.
+        const double offset = pointer + size + 14 <= limit ? pointer + 14 : pointer - size - 14;
+        return offset < 0 || limit <= size ? 0 : offset > limit - size ? limit - size : offset;
+    }
+
     template<typename Slot>
     void Exchange(Slot& first, Slot& second)
     {

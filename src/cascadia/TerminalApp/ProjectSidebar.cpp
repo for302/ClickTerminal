@@ -1058,12 +1058,12 @@ namespace winrt::TerminalApp::implementation
         nameText.TextTrimming(TextTrimming::CharacterEllipsis);
         nameText.VerticalAlignment(VerticalAlignment::Center);
         nameText.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-        auto bind = [weak = get_weak(), projectId](const FrameworkElement& source) {
-            CTuxPaneInteraction::Attach(source, [weak, projectId](const auto& e, auto action) {
+        auto bind = [weak = get_weak(), projectId, card = winrt::make_weak(outer)](const FrameworkElement& source) {
+            CTuxPaneInteraction::Attach(source, [weak, projectId, card](const auto& e, auto action) {
                 if (auto self = weak.get())
                 {
                     if (action == CTuxPaneInteraction::Action::Click) self->_Choose(projectId);
-                    else if (self->DragProject) self->DragProject(projectId, e, action);
+                    else if (self->DragProject) self->DragProject(projectId, card.get(), e, action);
                 }
             });
         };

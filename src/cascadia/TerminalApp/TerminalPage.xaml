@@ -100,6 +100,22 @@
             </Grid>
         </Grid>
 
+        <!-- Separate from the pane drop hint so the preview can cross the sidebar. -->
+        <Canvas Grid.RowSpan="3" IsHitTestVisible="False">
+            <Border x:Name="CTuxDragPreview" Visibility="Collapsed" Opacity="0.89"
+                    BorderBrush="#B3A7CCFF" BorderThickness="1" CornerRadius="7"
+                    Background="#EF202235" Padding="2">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="CTuxDragOffset" />
+                </Border.RenderTransform>
+                <Grid>
+                    <TextBlock x:Name="CTuxDragLabel" Foreground="White" FontWeight="SemiBold"
+                               FontSize="12" Margin="10,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <Image x:Name="CTuxDragImage" Stretch="Uniform" HorizontalAlignment="Left" />
+                </Grid>
+            </Border>
+        </Canvas>
+
         <!--
             GH#12775 et. al: After switching to ControlsV2, it seems that
             delay-loading a dialog causes the ContentDialog to be assigned a

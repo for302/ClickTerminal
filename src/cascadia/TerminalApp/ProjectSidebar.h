@@ -25,7 +25,7 @@ namespace winrt::TerminalApp::implementation
         void RefreshTheme();
         void SetSessionActive(const winrt::hstring& projectId, bool active);
         void UpdateContextUsage(const winrt::hstring& projectId, uint32_t usedTokens, uint32_t totalTokens);
-        std::function<void(const std::wstring&, const CTuxPaneInteraction::Args&, CTuxPaneInteraction::Action)> DragProject;
+        std::function<void(const std::wstring&, const Windows::UI::Xaml::FrameworkElement&, const CTuxPaneInteraction::Args&, CTuxPaneInteraction::Action)> DragProject;
         void ShowEditProject(const winrt::hstring& projectId);
 
         til::typed_event<winrt::Windows::Foundation::IInspectable, winrt::hstring> OpenTerminalRequested;

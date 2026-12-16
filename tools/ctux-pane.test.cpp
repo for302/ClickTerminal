@@ -18,6 +18,9 @@ int main()
     assert(!Dragged(Point{1,1}, Point{5,5}));
     assert(Dragged(Point{10,10}, Point{5,10}));
     assert(Dragged(Point{0,0}, Point{0,5}));
+    assert(PreviewOffset(20, 200, 800) == 34);
+    assert(PreviewOffset(799, 200, 800) == 585);
+    assert(PreviewOffset(20, 200, 100) == 0);
     for (int n : {2,3})
     {
         for (int i = 0; i < n*n; ++i)
@@ -52,6 +55,16 @@ int main()
     assert(box.state == 1 && box.deadline > box.heartbeat);
     assert(!box.Submit(L"D:\\Test", L"claude"));
     assert(std::wstring(box.data,box.pathBytes/2) == L"D:\\한 글");
-    assert(std::wstring(box.data+box.pathBytes/2,box.commandBytes/2) == L"codex");
+    assert(box.data[box.pathBytes/2] == 0);
+    assert(!box.CanDispatch());
+    box.state = 2; // Legacy shell already issued the command. Never submit twice.
+    assert(!box.CanDispatch());
+    box.state = 4;
+    assert(box.CanDispatch());
+    box.inputLength = 1;
+    assert(!box.CanDispatch());
+    box.inputLength = 0;
+    box.deadline = 0;
+    assert(!box.CanDispatch());
     std::cout << "PASS: drag threshold, 2x2/3x3 bounds and swaps, shell selection, idle, Unicode and duplicate guards\n";
 }
