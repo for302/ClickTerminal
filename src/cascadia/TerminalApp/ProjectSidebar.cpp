@@ -43,7 +43,7 @@ namespace
 
     std::wstring PaneLabel(const View& s, size_t index)
     {
-        auto text = std::to_wstring(index + 1) + L" · " + s.tool;
+        auto text = std::to_wstring(index + 1) + L" · " + (s.tool.empty() ? s.shell : s.tool);
         if (!s.nickname.empty()) text += L" " + s.nickname;
         text += L"  ";
         text += StateLabel(s.state);
@@ -336,29 +336,6 @@ namespace winrt::TerminalApp::implementation
         _ShowEditDialog(std::wstring{ projectId });
     }
 
-    void ProjectSidebar::SetActiveTerminalByTitle(const winrt::hstring& tabTitle)
-    {
-        std::wstring title{ tabTitle };
-        std::wstring newId;
-        for (auto& project : _projectManager->GetAllProjects())
-        {
-            // Exact match = regular terminal tab; prefix "[" match = AI session tab
-            if (title == project.Name ||
-                (title.size() > project.Name.size() + 2 &&
-                 title.substr(0, project.Name.size()) == project.Name &&
-                 title[project.Name.size()] == L' ' && title[project.Name.size() + 1] == L'['))
-            {
-                newId = project.Id;
-                break;
-            }
-        }
-        if (newId == _activeTerminalProjectId) return;
-        const auto previous = _activeTerminalProjectId;
-        _activeTerminalProjectId = newId;
-        _Highlight(previous);
-        _Highlight(newId);
-    }
-
     void ProjectSidebar::SetSessionActive(const winrt::hstring& projectId, bool active)
     {
         if (_hasSnapshot) return;
@@ -410,7 +387,19 @@ namespace winrt::TerminalApp::implementation
         _hasSnapshot = true;
         auto old = std::move(_sessions);
         _sessions.clear();
-        for (const auto& item : sessions) _sessions[item.projectId].push_back(item);
+        const auto previousFocus = _activeTerminalProjectId;
+        _activeTerminalProjectId.clear();
+        for (const auto& item : sessions)
+        {
+            _sessions[item.projectId].push_back(item);
+            if (item.focused)
+            {
+                _activeTerminalProjectId = item.projectId;
+                _recent[item.projectId] = item.id;
+            }
+        }
+        _Highlight(previousFocus);
+        _Highlight(_activeTerminalProjectId);
         auto previous = std::move(_activeSessions);
         _activeSessions.clear();
         _contextUsage.clear();
@@ -418,7 +407,14 @@ namespace winrt::TerminalApp::implementation
         for (const auto& [id, items] : _sessions)
         {
             const auto& before = old[id];
-            if ((_filter == 1 && before.empty()) ||
+            for (const auto& item : items)
+            {
+                const auto prev = std::find_if(before.begin(), before.end(), [&](const auto& b) { return b.id == item.id; });
+                if (prev == before.end()) _collapsed[id] = false;
+                if (prev == before.end() || prev->aiRunning != item.aiRunning ||
+                    (_filter == 2 && prev->state != item.state)) rebuild = true;
+            }
+            if (before.size() != items.size() || (_filter == 1 && before.empty()) ||
                 (_filter == 2 && !WaitingCount(before) != !WaitingCount(items))) rebuild = true;
             old.erase(id);
             const auto running = std::find_if(items.begin(), items.end(), [](const auto& s) { return s.aiRunning; });
@@ -434,7 +430,7 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         }
-        if (_filter && !old.empty()) rebuild = true;
+        if (!old.empty()) rebuild = true;
         if (previous != _activeSessions) rebuild = true;
         if (rebuild || SearchBox().Visibility() == Visibility::Visible) _BuildProjectList();
         else _RefreshBadges();
@@ -442,6 +438,41 @@ namespace winrt::TerminalApp::implementation
 
     void ProjectSidebar::_RefreshBadges()
     {
+        for (const auto& [id, items] : _sessions)
+        {
+            for (size_t i = 0; i < items.size(); ++i)
+            {
+                const auto& item = items[i];
+                if (!_rows.count(item.id)) continue;
+                auto row = _rows.at(item.id);
+                auto label = _labels.at(item.id);
+                row.BorderThickness({ 2, 0, 0, 0 });
+                row.BorderBrush(MakeBrush(item.focused ? _activeTheme.Colors.SidebarText : _activeTheme.Colors.SidebarBg));
+                row.Background(MakeBrush(item.focused ? _activeTheme.Colors.SidebarHeaderBg : _activeTheme.Colors.SidebarBg));
+                const auto light = _activeTheme.IsLightMode;
+                auto color = _activeTheme.Colors.SidebarText;
+                if (item.state == State::Working) color = light ? L"#1458A0" : L"#83C5FF";
+                if (item.state == State::Waiting) color = light ? L"#954400" : L"#FFC16A";
+                if (item.state == State::Done) color = light ? L"#10613A" : L"#74D89D";
+                if (item.state == State::Error) color = light ? L"#B82020" : L"#FF8E8E";
+                label.Foreground(MakeBrush(color));
+                auto name = item.aiRunning ? item.tool : item.shell;
+                if (name == L"claude") name = L"Claude Code";
+                if (name == L"codex") name = L"Codex";
+                if (name == L"gemini") name = L"Gemini";
+                if (!item.nickname.empty()) name += L" · " + item.nickname;
+                label.Text(hstring{ std::wstring(1, StateLabel(item.state)[0]) + L"  " + name +
+                    (items.size() > 1 ? L"  #" + std::to_wstring(i + 1) : L"") });
+                auto tip = PaneLabel(item, i);
+                if (auto ring = _rings.find(item.id); ring != _rings.end())
+                {
+                    winrt::get_self<implementation::ContextMeter>(ring->second)->SetUsage(item.used, item.total);
+                    tip += item.total ? L"\n" + std::to_wstring(item.used) + L" / " + std::to_wstring(item.total) + L" 토큰" :
+                        std::wstring{ L"\n사용량 대기 중 · CLI 훅 또는 Claude 상태줄 연결을 확인하세요." };
+                }
+                ToolTipService::SetToolTip(row, box_value(hstring{ tip }));
+            }
+        }
         size_t totalWaiting = 0;
         for (const auto& [id, items] : _sessions) totalWaiting += WaitingCount(items);
         FilterWaiting().Content(box_value(hstring{ totalWaiting ? L"응답 필요 " + std::to_wstring(totalWaiting) : L"응답 필요" }));
@@ -477,7 +508,7 @@ namespace winrt::TerminalApp::implementation
             label.Visibility(Visibility::Visible);
             // Keep the title readable even with a meter, a pin and multiple open panes.
             std::wstring marker(1, StateLabel(state)[0]);
-            if (items.size() > 1) marker += L" " + std::to_wstring(waiting ? waiting : items.size());
+            if (items.size() > 1 || _collapsed[p.Id]) marker += L" " + std::to_wstring(items.size());
             label.Text(hstring{ marker });
             label.Foreground(MakeBrush(color));
             std::wstring tip;
@@ -505,7 +536,7 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void ProjectSidebar::_Choose(const std::wstring& id, const FrameworkElement& anchor)
+    void ProjectSidebar::_Choose(const std::wstring& id)
     {
         const auto found = _sessions.find(id);
         if (found == _sessions.end())
@@ -513,26 +544,49 @@ namespace winrt::TerminalApp::implementation
             OpenTerminalRequested.raise(*this, hstring{ id });
             return;
         }
-        std::vector<Session> options;
-        for (const auto& item : found->second)
-            if (_filter != 2 || item.state == State::Waiting) options.push_back(item);
-        std::stable_partition(options.begin(), options.end(), [](const auto& item) { return item.state == State::Waiting; });
-        if (options.size() == 1)
+        const auto& items = found->second;
+        std::wstring key;
+        for (const auto& s : items)
         {
-            if (FocusSession) FocusSession(options.front().id);
-            return;
+            if (_filter == 2 && s.state != State::Waiting) continue;
+            if (key.empty() || s.id == _recent[id]) key = s.id;
         }
-        MenuFlyout menu;
-        for (size_t i = 0; i < options.size(); ++i)
+        if (FocusSession && !key.empty()) FocusSession(key);
+    }
+
+    void ProjectSidebar::_AppendSessions(const std::wstring& id, const StackPanel& panel)
+    {
+        if (!_sessions.count(id) || (_collapsed[id] && _filter != 2)) return;
+        for (const auto& s : _sessions.at(id))
         {
-            MenuFlyoutItem entry;
-            entry.Text(hstring{ PaneLabel(options[i], i) });
-            entry.Click([weak = get_weak(), key = options[i].id](auto&&, auto&&) {
+            if (_filter == 2 && s.state != State::Waiting) continue;
+            Button row;
+            row.HorizontalAlignment(HorizontalAlignment::Stretch);
+            row.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            row.Padding({ 9, 1, 4, 1 });
+            row.Margin({ 12, 0, 0, 0 });
+            Grid content;
+            TextBlock label;
+            label.VerticalAlignment(VerticalAlignment::Center);
+            label.FontSize(12);
+            label.TextTrimming(TextTrimming::CharacterEllipsis);
+            content.Children().Append(label);
+            if (s.aiRunning)
+            {
+                label.Margin({ 0, 0, 36, 0 });
+                winrt::TerminalApp::ContextMeter meter;
+                meter.HorizontalAlignment(HorizontalAlignment::Right);
+                content.Children().Append(meter);
+                _rings.emplace(s.id, meter);
+            }
+            row.Content(content);
+            row.Click([key = s.id, weak = get_weak()](auto&&, auto&&) {
                 if (auto self = weak.get(); self && self->FocusSession) self->FocusSession(key);
             });
-            menu.Items().Append(entry);
+            _labels.emplace(s.id, label);
+            _rows.emplace(s.id, row);
+            panel.Children().Append(row);
         }
-        menu.ShowAt(anchor);
     }
 
     void ProjectSidebar::ShowSearch()
@@ -588,6 +642,13 @@ namespace winrt::TerminalApp::implementation
         };
         for (bool waiting : { true, false })
         {
+            if (const auto other = _sessions.find(L""); other != _sessions.end())
+                for (size_t i = 0; i < other->second.size(); ++i)
+                {
+                    const auto& item = other->second[i];
+                    if ((item.state == State::Waiting) == waiting)
+                        add(L"기타 터미널 · " + PaneLabel(item, i), L"", item.id);
+                }
             for (const auto& p : projects)
             {
                 const auto group = groupNames.find(p.FolderId);
@@ -614,6 +675,9 @@ namespace winrt::TerminalApp::implementation
 
     void ProjectSidebar::_BuildProjectList()
     {
+        _rows.clear();
+        _labels.clear();
+        _rings.clear();
         _badges.clear();
         _folderLabels.clear();
         _cards.clear();
@@ -646,7 +710,8 @@ namespace winrt::TerminalApp::implementation
             });
         }
 
-        if (projects.empty() && folders.empty())
+        const bool others = _sessions.count(L"") && (_filter != 2 || WaitingCount(_sessions.at(L"")));
+        if (!others && projects.empty() && folders.empty())
         {
             TextBlock emptyText;
             emptyText.Text(_filter == 2 ? L"응답이 필요한 페인이 없습니다." : _filter ? L"열린 프로젝트가 없습니다." : L"프로젝트가 없습니다.\n+ 버튼으로 추가하세요.");
@@ -749,6 +814,16 @@ namespace winrt::TerminalApp::implementation
         {
             if (!project.FolderId.empty() && isKnownFolder(project.FolderId)) continue;
             ProjectListPanel().Children().Append(_BuildProjectCard(project));
+        }
+        if (others)
+        {
+            TextBlock title;
+            title.Text(L"기타 터미널");
+            title.Margin({ 6, 8, 0, 3 });
+            title.FontSize(11);
+            title.Foreground(MakeBrush(_activeTheme.Colors.SidebarTextMuted));
+            ProjectListPanel().Children().Append(title);
+            _AppendSessions(L"", ProjectListPanel());
         }
         _RefreshBadges();
     }
@@ -963,7 +1038,7 @@ namespace winrt::TerminalApp::implementation
         nameRow.ColumnDefinitions().Append(c1);
         nameRow.ColumnDefinitions().Append(c2);
         nameRow.ColumnDefinitions().Append(c3);
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < 3; ++i)
         {
             ColumnDefinition col;
             col.Width(MakeAuto());
@@ -983,26 +1058,48 @@ namespace winrt::TerminalApp::implementation
         nameText.TextTrimming(TextTrimming::CharacterEllipsis);
         nameText.VerticalAlignment(VerticalAlignment::Center);
         nameText.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-        Button jump;
-        jump.HorizontalAlignment(HorizontalAlignment::Stretch);
-        jump.HorizontalContentAlignment(HorizontalAlignment::Left);
-        jump.Padding({ 0, 0, 0, 0 });
-        jump.BorderThickness({ 0, 0, 0, 0 });
+        auto bind = [weak = get_weak(), projectId](const FrameworkElement& source) {
+            CTuxPaneInteraction::Attach(source, [weak, projectId](const auto& e, auto action) {
+                if (auto self = weak.get())
+                {
+                    if (action == CTuxPaneInteraction::Action::Click) self->_Choose(projectId);
+                    else if (self->DragProject) self->DragProject(projectId, e, action);
+                }
+            });
+        };
+        Border jump;
         jump.Background(SolidColorBrush{ Windows::UI::Color{ 0, 0, 0, 0 } });
-        jump.Content(nameText);
-        ToolTipService::SetToolTip(jump, box_value(hstring{ project.Name + L"\n" + project.FolderPath }));
-        jump.Click([projectId, weak = get_weak()](const IInspectable& sender, const RoutedEventArgs&) {
-            if (auto self = weak.get()) self->_Choose(projectId, sender.as<FrameworkElement>());
-        });
+        jump.Child(nameText);
+        bind(jump);
+        ToolTipService::SetToolTip(jump, box_value(hstring{ project.Name + L"\n" + project.FolderPath + L"\n빈 PowerShell에 끌어 AI 시작" }));
         nameRow.Children().Append(jump);
+        const bool folded = _collapsed[projectId] && _filter != 2;
+        if (_sessions.count(projectId) && _filter != 2)
+        {
+            Button toggle;
+            toggle.Content(box_value(hstring{ folded ? L"▸" : L"▾" }));
+            toggle.Width(18);
+            toggle.Height(22);
+            toggle.HorizontalAlignment(HorizontalAlignment::Left);
+            toggle.Padding({ 0, 0, 0, 0 });
+            jump.Margin({ 21, 0, 0, 0 });
+            toggle.Click([weak = get_weak(), projectId, folded](auto&&, auto&&) {
+                if (auto self = weak.get())
+                {
+                    self->_collapsed[projectId] = !folded;
+                    self->_BuildProjectList();
+                }
+            });
+            nameRow.Children().Append(toggle);
+        }
 
         TextBlock badge;
         badge.FontSize(11);
         badge.Margin({ 3, 0, 4, 0 });
         badge.VerticalAlignment(VerticalAlignment::Center);
         badge.Visibility(Visibility::Collapsed);
-        badge.Tapped([projectId, weak = get_weak()](const IInspectable& sender, const Windows::UI::Xaml::Input::TappedRoutedEventArgs&) {
-            if (auto self = weak.get()) self->_Choose(projectId, sender.as<FrameworkElement>());
+        badge.Tapped([projectId, weak = get_weak()](const IInspectable&, const Windows::UI::Xaml::Input::TappedRoutedEventArgs&) {
+            if (auto self = weak.get()) self->_Choose(projectId);
         });
         _badges.emplace(projectId, badge);
         Grid::SetColumn(badge, 1);
@@ -1096,7 +1193,24 @@ namespace winrt::TerminalApp::implementation
         actions.Items().Append(edit);
         menuBtn.Flyout(actions);
 
-        Grid::SetColumn(menuBtn, 3);
+        Button play;
+        FontIcon playIcon;
+        playIcon.FontFamily(Media::FontFamily{ L"Segoe MDL2 Assets" });
+        playIcon.Glyph(L"\xE768");
+        playIcon.FontSize(11);
+        play.Content(playIcon);
+        play.Width(24);
+        play.Height(22);
+        play.Padding({ 0, 0, 0, 0 });
+        play.IsEnabled(!project.AIConfig.DefaultTool.empty());
+        ToolTipService::SetToolTip(play, box_value(hstring{ project.AIConfig.DefaultTool.empty() ?
+            std::wstring{ L"프로젝트 설정에서 AI를 선택하세요" } : L"새 탭에서 시작 · " + project.AIConfig.DefaultTool }));
+        play.Click([projectId, weak = get_weak()](auto&&, auto&&) {
+            if (auto self = weak.get()) self->StartAIRequested.raise(*self, hstring{ projectId });
+        });
+        Grid::SetColumn(play, 3);
+        nameRow.Children().Append(play);
+        Grid::SetColumn(menuBtn, 4);
         nameRow.Children().Append(menuBtn);
         if (!_compact)
         {
@@ -1106,21 +1220,25 @@ namespace winrt::TerminalApp::implementation
             pathText.TextTrimming(TextTrimming::CharacterEllipsis);
             pathText.Foreground(MakeBrush(_activeTheme.Colors.SidebarTextMuted));
             Grid::SetRow(pathText, 1);
-            Grid::SetColumnSpan(pathText, 4);
+            Grid::SetColumnSpan(pathText, 5);
+            bind(pathText);
             nameRow.Children().Append(pathText);
         }
-        if (isActive)
+        if (isActive && folded)
         {
             winrt::TerminalApp::ContextMeter meter;
             meter.Margin({ 4, 0, 0, 0 });
             meter.VerticalAlignment(VerticalAlignment::Center);
-            Grid::SetColumn(meter, 4);
+            Grid::SetColumn(meter, 5);
             Grid::SetRowSpan(meter, 2);
             _meterControls.emplace(projectId, meter);
             nameRow.Children().Append(meter);
         }
         outer.Child(nameRow);
-        return outer;
+        StackPanel group;
+        group.Children().Append(outer);
+        _AppendSessions(projectId, group);
+        return group;
     }
 
     safe_void_coroutine ProjectSidebar::_SettingsClicked(

@@ -1,0 +1,57 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <objbase.h>
+#include <winrt/base.h>
+#include <cassert>
+#include <iostream>
+#include "../src/cascadia/TerminalApp/CTuxPaneGeometry.h"
+#include "../src/cascadia/TerminalApp/CTuxDrop.h"
+
+int main()
+{
+    using namespace ClickTerminal::PaneGeometry;
+    struct Point { float X, Y; };
+    struct Rect { float X, Y, Width, Height; };
+    struct Slot { int Row, Col, connection; };
+    assert(!Dragged(Point{1,1}, Point{5,5}));
+    assert(Dragged(Point{10,10}, Point{5,10}));
+    assert(Dragged(Point{0,0}, Point{0,5}));
+    for (int n : {2,3})
+    {
+        for (int i = 0; i < n*n; ++i)
+        {
+            for (int j = 0; j < n*n; ++j)
+            {
+                Slot a{i/n,i%n,i}, b{j/n,j%n,j};
+                Rect rect{b.Col * 200.5f, b.Row * 150.5f, 200.5f,150.5f};
+                assert(Contains(Point{rect.X,rect.Y},rect));
+                assert(Contains(Point{rect.X+100,rect.Y+100},rect));
+                assert(!Contains(Point{rect.X+rect.Width,rect.Y},rect));
+                assert(!Contains(Point{rect.X,rect.Y+rect.Height},rect));
+                Exchange(a,b);
+                assert(a.connection == i && b.connection == j);
+                assert(a.Row*n+a.Col == j && b.Row*n+b.Col == i);
+            }
+        }
+    }
+    using namespace ClickTerminal::Drop;
+    assert(WithIdleHandler(L"cmd.exe") == L"cmd.exe");
+    assert(WithIdleHandler(L"pwsh -File run.ps1") == L"pwsh -File run.ps1");
+    assert(WithIdleHandler(L"pwsh -NoLogo").size() > 500);
+    assert(WithIdleHandler(L"\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\"").size() > 500);
+    Mailbox box{};
+    assert(!box.Ready());
+    box.heartbeat = Mailbox::Now();
+    box.inputLength = 1;
+    assert(!box.Submit(L"D:\\Test", L"codex"));
+    box.inputLength = 0;
+    assert(!box.Submit(L"D:\\Test", L"codex\r\nbad"));
+    assert(box.Submit(L"D:\\한 글", L"codex"));
+    assert(box.state == 1 && box.deadline > box.heartbeat);
+    assert(!box.Submit(L"D:\\Test", L"claude"));
+    assert(std::wstring(box.data,box.pathBytes/2) == L"D:\\한 글");
+    assert(std::wstring(box.data+box.pathBytes/2,box.commandBytes/2) == L"codex");
+    std::cout << "PASS: drag threshold, 2x2/3x3 bounds and swaps, shell selection, idle, Unicode and duplicate guards\n";
+}

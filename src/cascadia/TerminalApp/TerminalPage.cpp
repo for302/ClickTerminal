@@ -4,6 +4,7 @@
 
 #include "pch.h"
 #include "TerminalPage.h"
+#include "CTuxDrop.h"
 
 #include <TerminalCore/ControlKeyStates.hpp>
 #include <TerminalThemeHelpers.h>
@@ -1601,7 +1602,7 @@ namespace winrt::TerminalApp::implementation
             // restored the CWD to its original value.
             auto newWorkingDirectory{ _evaluatePathForCwd(settings.StartingDirectory()) };
             connection = TerminalConnection::ConptyConnection{};
-            valueSet = TerminalConnection::ConptyConnection::CreateSettings(settings.Commandline(),
+            valueSet = TerminalConnection::ConptyConnection::CreateSettings(ClickTerminal::Drop::WithIdleHandler(settings.Commandline()),
                                                                             newWorkingDirectory,
                                                                             settings.StartingTitle(),
                                                                             settingsInternal->ReloadEnvironmentVariables(),
@@ -2676,9 +2677,7 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_activePaneChanged(winrt::TerminalApp::Tab sender,
                                           Windows::Foundation::IInspectable /*args*/)
     {
-        // ClickTerminal: highlight sidebar project for the focused pane
-        if (auto sidebar = winrt::get_self<implementation::ProjectSidebar>(Sidebar()))
-            sidebar->SetActiveTerminalByTitle(sender.Title());
+        _CTuxRefreshSessions();
 
         if (const auto tab{ _GetTabImpl(sender) })
         {

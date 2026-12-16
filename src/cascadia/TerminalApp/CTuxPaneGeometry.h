@@ -1,0 +1,27 @@
+#pragma once
+#include <cmath>
+#include <utility>
+
+namespace ClickTerminal::PaneGeometry
+{
+    template<typename Point>
+    bool Dragged(Point start, Point end)
+    {
+        return std::abs(end.X - start.X) >= 5 || std::abs(end.Y - start.Y) >= 5;
+    }
+
+    template<typename Point, typename Rect>
+    bool Contains(Point p, Rect r)
+    {
+        return p.X >= r.X && p.Y >= r.Y && p.X < r.X + r.Width && p.Y < r.Y + r.Height;
+    }
+
+    template<typename Slot>
+    void Exchange(Slot& first, Slot& second)
+    {
+        // Projects, nicknames and connections follow their panes. Only the grid
+        // coordinates move, including for non-adjacent or diagonally opposite panes.
+        std::swap(first.Row, second.Row);
+        std::swap(first.Col, second.Col);
+    }
+}

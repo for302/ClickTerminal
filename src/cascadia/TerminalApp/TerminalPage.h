@@ -413,8 +413,13 @@ namespace winrt::TerminalApp::implementation
                                   bool aiRunning, bool openedFromSidebar,
                                   const winrt::TerminalApp::Tab& tab, const std::shared_ptr<Pane>& pane);
         void _CTuxMarkAIRunning(const std::shared_ptr<Pane>& pane, const std::wstring& toolId, bool running);
-        safe_void_coroutine _CTuxStartAIFlow(winrt::hstring projectId);
-        bool _CTuxProjectHasRunningAI(const std::wstring& projectId);
+        void _CTuxStartAIFlow(winrt::hstring projectId);
+        void _CTuxDrag(const std::wstring& projectId, const winrt::Microsoft::Terminal::Control::TermControl& source,
+                       const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action);
+        void _CTuxBindDrop(const winrt::guid& id, const ClickTerminal::Project& project);
+        uint64_t _ctuxDragChecked{};
+        DWORD _ctuxDragPid{};
+        bool _ctuxDragBusy{};
         std::wstring _CTuxResolveAICommand(const ClickTerminal::Project& project) const;
         void _CTuxSendWhenReady(const winrt::Microsoft::Terminal::Control::TermControl& ctrl, const winrt::hstring& cmd);
         CTuxTabOverlay* _CTuxFindOverlay(const winrt::TerminalApp::Tab& tab);

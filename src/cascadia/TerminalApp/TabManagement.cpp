@@ -1145,14 +1145,11 @@ namespace winrt::TerminalApp::implementation
                 const auto tab{ _tabs.GetAt(selectedIndex) };
                 _UpdatedSelectedTab(tab);
 
-                // ClickTerminal: highlight the sidebar card for the now-active terminal tab
-                if (auto sidebar = winrt::get_self<implementation::ProjectSidebar>(Sidebar()))
-                    sidebar->SetActiveTerminalByTitle(tab.Title());
-
                 // ClickTerminal: every terminal tab gets a title strip — lazily
                 // create a 1x1 overlay for tabs opened outside the CTux paths
                 // (plain + button). Non-terminal tabs (settings) stay stripless.
                 _CTuxEnsureOverlayForTab(tab);
+                _CTuxRefreshSessions();
 
                 // ClickTerminal: pane titles live inside each pane, so switching
                 // tabs needs no re-render — just make sure the legacy strip that

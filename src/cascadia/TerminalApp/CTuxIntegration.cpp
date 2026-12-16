@@ -19,6 +19,7 @@
 #include "CTuxSettings.h"
 #include "CTuxAgentMonitor.h"
 #include "CTuxPaneInteraction.h"
+#include "CTuxDrop.h"
 #include <TerminalCore/ControlKeyStates.hpp>
 
 #include <ShlObj.h>
@@ -103,11 +104,12 @@ namespace winrt::TerminalApp::implementation
         if (!control || !control.Connection()) return;
         const auto cid = control.Connection().SessionId();
         if (cid == winrt::guid{}) return;
-        // Reuse an existing record for the same pane
+        // A split or swap may replace a leaf while keeping its connection.
         for (auto& s : _ctuxSessions)
         {
-            if (auto p = s.pane.lock(); p && p == pane)
+            if (s.connectionId == cid)
             {
+                s.pane = pane;
                 s.connectionId = cid;
                 s.projectId = projectId;
                 if (!toolId.empty()) s.toolId = toolId;
@@ -148,14 +150,6 @@ namespace winrt::TerminalApp::implementation
                 return;
             }
         }
-    }
-
-    bool TerminalPage::_CTuxProjectHasRunningAI(const std::wstring& projectId)
-    {
-        for (auto& s : _ctuxSessions)
-            if (s.aiRunning && s.projectId == projectId && !s.pane.expired() && s.tab.get())
-                return true;
-        return false;
     }
 
     // Resolve the command used to launch the project's default AI tool.
@@ -231,7 +225,7 @@ namespace winrt::TerminalApp::implementation
                 }
             });
 
-        // Safety net: force-send once after 5 seconds if the event never fired.
+        // Never send a command into a disconnected terminal.
         auto weakCtrl = winrt::make_weak(ctrl);
         WUX::DispatcherTimer timer;
         timer.Interval(std::chrono::seconds(5));
@@ -245,9 +239,8 @@ namespace winrt::TerminalApp::implementation
                 *sent = true;
                 if (auto c = weakCtrl.get())
                 {
-                    c.SendInput(cmd);
                     c.ConnectionStateChanged(*connToken);
-                    CTuxLog(L"[CTux] SendWhenReady: timeout fallback fired");
+                    if (c.ConnectionState() == ConnState::Connected) c.SendInput(cmd);
                 }
             });
         timer.Start();
@@ -287,7 +280,7 @@ namespace winrt::TerminalApp::implementation
         case State::Unknown: label = L"◌ 상태 미확인"; break;
         default: break;
         }
-        std::wstring text{ label };
+        std::wstring text = session.aiRunning ? session.toolId + L" " + label : std::wstring{ label };
         if (session.total)
             text += L" " + std::to_wstring(uint64_t{ session.used } * 100 / session.total) + L"%";
         badge.Text(hstring{ text });
@@ -306,7 +299,7 @@ namespace winrt::TerminalApp::implementation
             const auto tab = s.tab.get();
             if (!pane || !tab) continue;
             const auto ctrl = pane->GetTerminalControl();
-            if (!ctrl || !ctrl.Connection() || ctrl.Connection().State() >= ConnectionState::Closing) continue;
+            if (!ctrl || !ctrl.Connection() || ctrl.Connection().SessionId() != s.connectionId || ctrl.Connection().State() >= ConnectionState::Closing) continue;
             if (readEvents && _ctuxMonitor)
             {
                 const auto event = _ctuxMonitor->Read(s.connectionId);
@@ -338,9 +331,13 @@ namespace winrt::TerminalApp::implementation
             if (auto overlay = _CTuxFindOverlay(tab))
                 for (size_t i = 0; i < overlay->slotPanes.size() && i < overlay->nicknames.size(); ++i)
                     if (overlay->slotPanes[i].lock() == pane) nickname = overlay->nicknames[i];
-            if (s.projectId.empty()) continue;
+            std::wstring shell{ L"Terminal" };
+            if (const auto content = pane->GetContent().try_as<winrt::TerminalApp::TerminalPaneContent>())
+                if (const auto profile = content.GetProfile()) shell = profile.Name();
+            const auto tabImpl = _GetTabImpl(tab);
+            const bool focused = tab == _GetFocusedTab() && tabImpl && tabImpl->GetActivePane() == pane;
             views.push_back({ std::wstring{ winrt::to_hstring(s.connectionId) }, s.projectId,
-                              s.aiRunning ? s.toolId : L"", std::move(nickname), s.state, s.aiRunning, s.used, s.total });
+                              s.aiRunning ? s.toolId : L"", std::move(nickname), s.state, s.aiRunning, s.used, s.total, focused, std::move(shell) });
         }
         if (views == _ctuxViews && !readEvents && !_ctuxViews.empty()) return;
         for (const auto& s : _ctuxSessions) _CTuxUpdateBadge(s);
@@ -388,9 +385,160 @@ namespace winrt::TerminalApp::implementation
         return false;
     }
 
+    void TerminalPage::_CTuxDrag(const std::wstring& projectId, const TermControl& source,
+                                  const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action)
+    try
+    {
+        using Action = CTuxPaneInteraction::Action;
+        const auto hint = CTuxDropHint();
+        hint.Visibility(Visibility::Collapsed);
+        if (action == Action::Cancel || action == Action::Click) return;
+        const bool drop = action == Action::Drop;
+        const auto tab = _GetFocusedTabImpl();
+        if (!tab || !tab->GetRootPane() || (!source && projectId.empty())) return;
+        const auto canvas = TabContent();
+        const auto pos = e.GetCurrentPoint(canvas).Position();
+        if (pos.X < 0 || pos.Y < 0 || pos.X >= canvas.ActualWidth() || pos.Y >= canvas.ActualHeight()) return;
+        std::shared_ptr<Pane> from, target;
+        Windows::Foundation::Rect bounds{};
+        tab->GetRootPane()->WalkTree([&](const auto& leaf) {
+            const auto control = leaf->GetTerminalControl();
+            if (!control) return;
+            if (source && control == source) from = leaf;
+            const auto root = leaf->GetRootElement();
+            if (!root.XamlRoot() || !root.ActualWidth() || !root.ActualHeight()) return;
+            const auto rect = root.TransformToVisual(canvas).TransformBounds(
+                { 0, 0, static_cast<float>(root.ActualWidth()), static_cast<float>(root.ActualHeight()) });
+            if (ClickTerminal::PaneGeometry::Contains(pos, rect))
+            {
+                target = leaf;
+                bounds = rect;
+            }
+        });
+        if (!target) return;
+        auto show = [&](const wchar_t* color, const std::wstring& text) {
+            if (drop) return;
+            hint.Margin({ bounds.X, bounds.Y, 0, 0 });
+            hint.Width(bounds.Width);
+            hint.Height(bounds.Height);
+            hint.BorderBrush(SolidColorBrush{ CTuxParseHex(color) });
+            CTuxDropCaption().Text(hstring{ text });
+            hint.Visibility(Visibility::Visible);
+        };
+        if (source)
+        {
+            if (!from || from == target || tab->IsZoomed()) return;
+            show(L"#63ABFF", L"두 터미널 위치 교환");
+            if (drop && tab->CTuxSwapPanes(from, target))
+            {
+                if (const auto id = from->Id()) tab->FocusPane(*id);
+                _CTuxRefreshSessions();
+            }
+            return;
+        }
+
+        const auto ctrl = target->GetTerminalControl();
+        if (!ctrl || ctrl.ReadOnly() || tab->TabStatus().IsInputBroadcastActive() ||
+            !ctrl.Connection() || ctrl.ConnectionState() != ConnectionState::Connected)
+            return show(L"#9299AA", L"입력할 수 없는 터미널입니다");
+        const auto id = ctrl.Connection().SessionId();
+        for (const auto& session : _ctuxSessions)
+            if (session.connectionId == id && session.aiRunning)
+                return show(L"#F06B68", L"이미 AI가 실행 중입니다");
+        const auto project = winrt::get_self<implementation::ProjectSidebar>(Sidebar())->ProjectManagerRef().GetProjectById(projectId);
+        if (!project || project->AIConfig.DefaultTool.empty()) return show(L"#9299AA", L"기본 AI를 선택하세요");
+        auto pty = ctrl.Connection().try_as<ConptyConnection>();
+        const auto pid = pty ? GetProcessId(reinterpret_cast<HANDLE>(pty.RootProcessHandle())) : 0;
+        if (!pid) return show(L"#9299AA", L"셸 상태 확인 불가");
+        if (drop || pid != _ctuxDragPid || GetTickCount64() - _ctuxDragChecked > 250)
+        {
+            _ctuxDragPid = pid;
+            _ctuxDragChecked = GetTickCount64();
+            _ctuxDragBusy = true;
+            wil::unique_hfile snapshot{ CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+            PROCESSENTRY32W entry{};
+            entry.dwSize = sizeof(entry);
+            if (snapshot && Process32FirstW(snapshot.get(), &entry))
+            {
+                do
+                {
+                    if (entry.th32ParentProcessID == pid) break;
+                    if (!Process32NextW(snapshot.get(), &entry))
+                    {
+                        _ctuxDragBusy = GetLastError() != ERROR_NO_MORE_FILES;
+                        break;
+                    }
+                } while (true);
+            }
+        }
+        if (_ctuxDragBusy) return show(L"#F06B68", L"다른 프로그램이 실행 중이거나 확인할 수 없습니다");
+        auto channel = std::make_shared<ClickTerminal::Drop::Channel>(id, pid);
+        if (!channel->view) return show(L"#9299AA", L"기본 PowerShell에서만 지원합니다");
+        if (!channel->view->Ready()) return show(L"#F06B68", L"빈 프롬프트에서만 시작할 수 있습니다");
+        if (!drop) return show(L"#36C897", project->Name + L"\n" + project->AIConfig.DefaultTool + L" 시작");
+        if (!channel->view->Submit(project->FolderPath, _CTuxResolveAICommand(*project)))
+        {
+            _ShowControlNoticeDialog(L"AI 시작 실패", L"빈 PowerShell과 한 줄짜리 AI 시작 명령을 확인하세요.");
+            return;
+        }
+
+        // Commit the project binding only after the shell has accepted the request.
+        DispatcherTimer timer;
+        timer.Interval(std::chrono::milliseconds(80));
+        auto token = std::make_shared<winrt::event_token>();
+        *token = timer.Tick([timer, token, channel, weak = get_weak(), id, value = *project](auto&&, auto&&) {
+            auto& box = *channel->view;
+            if (box.state == 1 && ClickTerminal::Drop::Mailbox::Now() <= box.deadline) return;
+            timer.Stop();
+            timer.Tick(*token);
+            const auto result = InterlockedExchange(&box.state, 0);
+            SecureZeroMemory(box.data, sizeof(box.data));
+            if (auto self = weak.get())
+            {
+                if (result == 2) self->_CTuxBindDrop(id, value);
+                else self->_ShowControlNoticeDialog(L"AI 시작 취소", L"셸이 입력 중이거나 폴더로 이동할 수 없습니다.");
+            }
+        });
+        timer.Start();
+    }
+    catch (...) { CTuxDropHint().Visibility(Visibility::Collapsed); }
+
+    void TerminalPage::_CTuxBindDrop(const winrt::guid& id, const ClickTerminal::Project& project)
+    {
+        for (const auto& tab : _tabs)
+        {
+            const auto impl = _GetTabImpl(tab);
+            if (!impl || !impl->GetRootPane()) continue;
+            auto pane = impl->GetRootPane()->_FindPane([&](const auto& p) {
+                auto ctrl = p->GetTerminalControl();
+                return ctrl && ctrl.Connection() && ctrl.Connection().SessionId() == id;
+            });
+            if (!pane) continue;
+            _CTuxRegisterSession(project.Id, project.AIConfig.DefaultTool, true, true, tab, pane);
+            if (auto overlay = _CTuxFindOverlay(tab))
+            {
+                std::erase_if(overlay->projects, [&](const auto& p) { return p.Id == project.Id; });
+                overlay->projects.push_back(project);
+                for (size_t i = 0; i < overlay->slotPanes.size(); ++i)
+                {
+                    if (overlay->slotPanes[i].lock() != pane) continue;
+                    overlay->slots[i].ProjectId = project.Id;
+                    overlay->nicknames[i].clear();
+                }
+                _CTuxRepositionOverlay(*overlay);
+            }
+            if (tab == _GetFocusedTab() && pane->Id()) impl->FocusPane(*pane->Id());
+            _CTuxRefreshSessions(true);
+            return;
+        }
+    }
+
     void TerminalPage::_CTuxStartInputModeWatch()
     {
         auto sidebar = winrt::get_self<implementation::ProjectSidebar>(Sidebar());
+        sidebar->DragProject = [weak = get_weak()](const auto& id, const auto& e, auto action) {
+            if (auto page = weak.get()) page->_CTuxDrag(id, nullptr, e, action);
+        };
         sidebar->FocusSession = [weak = get_weak()](std::wstring id) {
             if (auto page = weak.get()) page->_CTuxFocusSession(id);
         };
@@ -422,6 +570,7 @@ namespace winrt::TerminalApp::implementation
     {
         std::vector<std::pair<DWORD, TermControl>> shells;
         std::unordered_map<winrt::guid, std::shared_ptr<Pane>> live;
+        bool dirty = false;
         for (const auto& tab : _tabs)
         {
             const auto tabImpl = _GetTabImpl(tab);
@@ -433,8 +582,26 @@ namespace winrt::TerminalApp::implementation
                 if (!ctrl) return;
                 const auto conn = ctrl.Connection();
                 if (!conn) return;
-                if (conn.State() < ConnectionState::Closing && !_ctuxSessions.empty())
-                    live.emplace(conn.SessionId(), pane);
+                if (conn.State() < ConnectionState::Closing && conn.SessionId() != winrt::guid{})
+                {
+                    const auto cid = conn.SessionId();
+                    live.emplace(cid, pane);
+                    auto match = std::find_if(_ctuxSessions.begin(), _ctuxSessions.end(), [&](const auto& s) { return s.connectionId == cid; });
+                    if (match == _ctuxSessions.end())
+                    {
+                        CTuxPaneSession rec;
+                        rec.tab = winrt::make_weak(tab);
+                        rec.pane = pane;
+                        rec.connectionId = cid;
+                        _ctuxSessions.push_back(std::move(rec));
+                        dirty = true;
+                    }
+                    else if (match->tab.get() != tab)
+                    {
+                        match->tab = winrt::make_weak(tab);
+                        dirty = true;
+                    }
+                }
                 const auto pty = conn.try_as<ConptyConnection>();
                 if (!pty) return;
                 if (const uint64_t process{ pty.RootProcessHandle() }; process != 0)
@@ -445,7 +612,6 @@ namespace winrt::TerminalApp::implementation
             });
         }
 
-        bool dirty = false;
         for (auto& session : _ctuxSessions)
         {
             const auto it = live.find(session.connectionId);
@@ -459,7 +625,32 @@ namespace winrt::TerminalApp::implementation
                 dirty = true;
             }
         }
-        if (dirty) { _CTuxPruneSessions(); _CTuxRefreshSessions(); dirty = false; }
+        if (dirty)
+        {
+            _CTuxPruneSessions();
+            // Native splits also create leaves outside the layout grid. Give
+            // them headers without turning them into saved layout positions.
+            for (auto& overlay : _ctuxTabOverlays)
+            {
+                const auto tab = overlay.tab.get();
+                if (!tab) continue;
+                bool added = false;
+                for (const auto& session : _ctuxSessions)
+                {
+                    auto pane = session.pane.lock();
+                    if (!pane || session.tab.get() != tab) continue;
+                    if (std::any_of(overlay.slotPanes.begin(), overlay.slotPanes.end(),
+                                    [&](const auto& slot) { return slot.lock() == pane; })) continue;
+                    overlay.slots.push_back({ UINT32_MAX, UINT32_MAX, session.projectId });
+                    overlay.slotPanes.emplace_back(pane);
+                    overlay.nicknames.emplace_back();
+                    added = true;
+                }
+                if (added) _CTuxRepositionOverlay(overlay);
+            }
+            _CTuxRefreshSessions(true);
+            dirty = false;
+        }
         if (shells.empty())
         {
             _ctuxShellChildren.clear();
@@ -593,10 +784,7 @@ namespace winrt::TerminalApp::implementation
         pm.TouchProject(id);
     }
 
-    // ClickTerminal: Launch AI tool — reuse an idle project terminal (after asking
-    // the user), or open a new tab. The event handler keeps its void signature;
-    // the actual work runs in the _CTuxStartAIFlow coroutine so we can await a
-    // ContentDialog.
+    // Play always creates a separate tab. A project drop explicitly selects an idle shell.
     void TerminalPage::_SidebarStartAIRequested(const winrt::Windows::Foundation::IInspectable& /*sender*/,
                                                  const winrt::hstring& projectId)
     {
@@ -604,126 +792,32 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Always launches with the resolved AI Start Command (user setting first).
-    safe_void_coroutine TerminalPage::_CTuxStartAIFlow(winrt::hstring projectId)
+    void TerminalPage::_CTuxStartAIFlow(winrt::hstring projectId)
     {
-        auto sidebar = winrt::get_self<implementation::ProjectSidebar>(Sidebar());
-        if (!sidebar) co_return;
-
-        auto& pm = sidebar->ProjectManagerRef();
-        auto project = pm.GetProjectById(std::wstring{ projectId });
-        if (!project) co_return;
-
-        auto id = std::wstring{ projectId };
-        const auto toolName = std::wstring{ project->AIConfig.DefaultTool };
-        if (toolName.empty()) co_return;
-
-        _CTuxPruneSessions();
-
-        // Explicit additional launches always get a separate terminal.
-        const bool openSeparate = _CTuxProjectHasRunningAI(id);
-
-        auto launchCmd = _CTuxResolveAICommand(*project);
-        if (launchCmd.empty()) co_return;
-
-        // Copy everything the new-tab path needs BEFORE any co_await — `project`
-        // points into the ProjectManager and must not be used across suspension.
-        const std::wstring projFolderPath{ project->FolderPath };
-        const std::wstring projName{ project->Name };
-        const std::wstring projColorScheme{ project->ColorScheme };
-
-        // Is there a sidebar-opened terminal for this project with no AI running?
-        bool hasReusable = false;
-        for (auto& s : _ctuxSessions)
+        auto& pm = winrt::get_self<implementation::ProjectSidebar>(Sidebar())->ProjectManagerRef();
+        const auto project = pm.GetProjectById(std::wstring{ projectId });
+        std::error_code pathError;
+        if (!project || project->AIConfig.DefaultTool.empty()) return;
+        if (!std::filesystem::is_directory(std::filesystem::path{ project->FolderPath }, pathError))
         {
-            if (s.projectId != id || s.aiRunning || !s.openedFromSidebar) continue;
-            if (!s.tab.get() || s.pane.expired()) continue;
-            hasReusable = true;
-            break;
+            _ShowControlNoticeDialog(L"AI 시작 실패", L"프로젝트 폴더를 열 수 없습니다. 경로를 확인하세요.");
+            return;
         }
-
-        bool reuseExisting = false;
-        if (hasReusable && !openSeparate)
-        {
-            WUX::Controls::ContentDialog dialog;
-            dialog.Title(winrt::box_value(hstring{ L"기존 터미널에서 실행" }));
-            dialog.Content(winrt::box_value(hstring{ L"이 프로젝트의 터미널 창이 이미 열려 있습니다.\n기존 터미널 창에서 실행하시겠습니까?" }));
-            dialog.PrimaryButtonText(L"예");
-            dialog.CloseButtonText(L"아니오");
-            dialog.DefaultButton(WUX::Controls::ContentDialogButton::Primary);
-            dialog.XamlRoot(XamlRoot());
-
-            CTuxLog(L"[CTux] StartAI: reuse prompt shown");
-
-            auto weakThis = get_weak();
-            const auto result = co_await dialog.ShowAsync();
-            if (!weakThis.get()) co_return;
-
-            reuseExisting = (result == WUX::Controls::ContentDialogResult::Primary);
-            CTuxLog(reuseExisting ? L"[CTux] StartAI: user chose existing" : L"[CTux] StartAI: user chose new");
-        }
-
-        if (reuseExisting)
-        {
-            // The session vector may have changed while the dialog was open —
-            // re-query instead of holding a pointer across the co_await.
-            _CTuxPruneSessions();
-            for (auto& s : _ctuxSessions)
-            {
-                if (s.projectId != id || s.aiRunning || !s.openedFromSidebar) continue;
-                auto tab = s.tab.get();
-                auto pane = s.pane.lock();
-                if (!tab || !pane) continue;
-                uint32_t idx{};
-                if (!_tabs.IndexOf(tab, idx)) continue;
-                auto ctrl = pane->GetTerminalControl();
-                if (!ctrl) continue;
-
-                if (auto tabImpl = _GetTabImpl(tab))
-                    if (auto paneId = pane->Id())
-                        tabImpl->FocusPane(paneId.value());
-                _SelectTab(idx);
-
-                _CTuxSendWhenReady(ctrl, hstring{ launchCmd + L"\r" });
-                _CTuxMarkAIRunning(pane, toolName, true);
-                co_return;
-            }
-            // The reusable session vanished while the dialog was open —
-            // fall through to the new-tab path.
-            CTuxLog(L"[CTux] StartAI: reusable session gone, opening new tab");
-        }
-
-        // No existing terminal (or user chose new) — open a new shell tab and
-        // type the command into it
+        const auto cmd = _CTuxResolveAICommand(*project);
+        if (cmd.empty()) return;
         Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
-        args.StartingDirectory(hstring{ projFolderPath });
-        args.TabTitle(hstring{ projName + L" [" + toolName + L"]" });
-        if (!projColorScheme.empty())
-            args.ColorScheme(hstring{ projColorScheme });
-
-        const uint32_t tabsBefore = _tabs.Size();
-        _OpenNewTerminalViaDropdown(args);
-
-        if (_tabs.Size() > tabsBefore)
-        {
-            auto newTab = _tabs.GetAt(_tabs.Size() - 1);
-            std::shared_ptr<Pane> pane;
-            winrt::Microsoft::Terminal::Control::TermControl ctrl{ nullptr };
-            if (auto tabImpl = _GetTabImpl(newTab))
-            {
-                pane = tabImpl->GetActivePane();
-                ctrl = tabImpl->GetActiveTerminalControl();
-            }
-            if (pane)
-            {
-                _CTuxRegisterSession(id, toolName, true, true, newTab, pane);
-                _CTuxSetTabOverlay(1, 1, { { 0, 0, id } }, { *project }, newTab, { pane });
-            }
-            if (ctrl)
-            {
-                _CTuxSendWhenReady(ctrl, hstring{ launchCmd + L"\r" });
-            }
-        }
-
+        args.StartingDirectory(project->FolderPath);
+        args.TabTitle(hstring{ project->Name + L" [" + project->AIConfig.DefaultTool + L"]" });
+        if (!project->ColorScheme.empty()) args.ColorScheme(project->ColorScheme);
+        const auto pane = _MakePane(args);
+        if (!pane) return;
+        const auto tab = _CreateNewTabFromPane(pane);
+        const auto ctrl = pane->GetTerminalControl();
+        if (!tab || !ctrl) return;
+        _CTuxRegisterSession(project->Id, project->AIConfig.DefaultTool, true, true, tab, pane);
+        _CTuxSetTabOverlay(1, 1, { { 0, 0, project->Id } }, { *project }, tab, { pane });
+        _CTuxSendWhenReady(ctrl, hstring{ cmd + L"\r" });
+        pm.TouchProject(project->Id);
     }
 
     // ClickTerminal: Stop AI — send /exit to every running AI pane of the project
@@ -1278,8 +1372,7 @@ namespace winrt::TerminalApp::implementation
                     }
                     if (first && second)
                     {
-                        std::swap(first->Row, second->Row);
-                        std::swap(first->Col, second->Col);
+                        ClickTerminal::PaneGeometry::Exchange(*first, *second);
                     }
                 }
             };
@@ -1451,9 +1544,27 @@ namespace winrt::TerminalApp::implementation
             nameBlock.TextTrimming(WUX::TextTrimming::CharacterEllipsis);
             if (proj && !proj->FolderPath.empty())
                 WUX::Controls::ToolTipService::SetToolTip(nameBlock, winrt::box_value(hstring{ proj->FolderPath }));
-            CTuxPaneInteraction::Attach(card, nameBlock, ov.tab, slotPane);
+            nameRow.Background(SolidColorBrush{ Windows::UI::Color{ 0, 0, 0, 0 } });
+            auto sourceControl = winrt::make_weak(slotPane->GetTerminalControl());
+            CTuxPaneInteraction::Attach(nameRow, [weak = get_weak(), sourceControl](const auto& e, auto action) {
+                if (auto self = weak.get()) self->_CTuxDrag({}, sourceControl.get(), e, action);
+            });
+            nameRow.DoubleTapped([weak = get_weak(), sourceControl](auto&&, const WUX::Input::DoubleTappedRoutedEventArgs& e) {
+                if (auto self = weak.get())
+                {
+                    const auto tab = self->_GetFocusedTabImpl();
+                    auto ctrl = sourceControl.get();
+                    if (!tab || !ctrl || tab->GetLeafPaneCount() < 2) return;
+                    auto leaf = tab->GetRootPane()->_FindPane([&](const auto& p) { return p->GetTerminalControl() == ctrl; });
+                    if (leaf && leaf->Id() && (tab->IsZoomed() || tab->FocusPane(*leaf->Id())))
+                    {
+                        e.Handled(true);
+                        tab->ToggleZoom();
+                    }
+                }
+            });
             auto tip = proj ? proj->FolderPath + L"\n" : std::wstring{};
-            tip += L"제목을 다른 페인 헤더로 끌어 위치 교환 · 더블클릭으로 확대/복원";
+            tip += L"제목을 다른 페인으로 끌어 위치 교환 · 더블클릭으로 확대/복원";
             WUX::Controls::ToolTipService::SetToolTip(nameBlock, winrt::box_value(hstring{ tip }));
             for (auto& session : _ctuxSessions)
             {
@@ -1836,6 +1947,7 @@ namespace winrt::TerminalApp::implementation
             Json::Value slots(Json::arrayValue);
             for (const auto& s : ov->slots)
             {
+                if (s.Row >= ov->rows || s.Col >= ov->cols) continue;
                 Json::Value sj;
                 sj["row"]       = static_cast<int>(s.Row);
                 sj["col"]       = static_cast<int>(s.Col);

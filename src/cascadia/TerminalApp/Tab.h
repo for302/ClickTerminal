@@ -68,7 +68,6 @@ namespace winrt::TerminalApp::implementation
 
         // ClickTerminal: title drag and the built-in swap action share the same notification.
         bool CTuxSwapPanes(std::shared_ptr<Pane> source, std::shared_ptr<Pane> target);
-        std::weak_ptr<Pane> CTuxDragSource;
         std::function<void(const std::shared_ptr<Pane>&, const std::shared_ptr<Pane>&)> CTuxOnPaneSwap;
 
         void UpdateSettings(const winrt::Microsoft::Terminal::Settings::Model::CascadiaSettings& settings);

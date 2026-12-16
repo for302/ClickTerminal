@@ -13,6 +13,8 @@ namespace ClickTerminal
         AgentState state{ AgentState::Shell };
         bool aiRunning{};
         uint32_t used{}, total{};
+        bool focused{};
+        std::wstring shell;
         bool operator==(const SessionView&) const = default;
     };
 }

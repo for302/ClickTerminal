@@ -9,6 +9,7 @@
 #include "CTuxTheme.h"
 #include "LayoutManager.h"
 #include "CTuxSessionView.h"
+#include "CTuxPaneInteraction.h"
 #include <functional>
 
 namespace winrt::TerminalApp::implementation
@@ -24,7 +25,7 @@ namespace winrt::TerminalApp::implementation
         void RefreshTheme();
         void SetSessionActive(const winrt::hstring& projectId, bool active);
         void UpdateContextUsage(const winrt::hstring& projectId, uint32_t usedTokens, uint32_t totalTokens);
-        void SetActiveTerminalByTitle(const winrt::hstring& tabTitle);
+        std::function<void(const std::wstring&, const CTuxPaneInteraction::Args&, CTuxPaneInteraction::Action)> DragProject;
         void ShowEditProject(const winrt::hstring& projectId);
 
         til::typed_event<winrt::Windows::Foundation::IInspectable, winrt::hstring> OpenTerminalRequested;
@@ -63,7 +64,13 @@ namespace winrt::TerminalApp::implementation
         void _SaveView();
         void _RefreshBadges();
         void _Highlight(const std::wstring& id);
-        void _Choose(const std::wstring& id, const Windows::UI::Xaml::FrameworkElement& anchor);
+        void _Choose(const std::wstring& id);
+        void _AppendSessions(const std::wstring& id, const Windows::UI::Xaml::Controls::StackPanel& panel);
+        std::unordered_map<std::wstring, bool> _collapsed;
+        std::unordered_map<std::wstring, std::wstring> _recent;
+        std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::Button> _rows;
+        std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::TextBlock> _labels;
+        std::unordered_map<std::wstring, winrt::TerminalApp::ContextMeter> _rings;
         void _SearchResults();
         void _OpenResult(size_t index);
         void _CloseSearch();

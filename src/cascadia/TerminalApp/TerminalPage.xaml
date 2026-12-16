@@ -91,6 +91,12 @@
                         <ImageBrush />
                     </Grid.Background>
                 </Grid>
+                <Border x:Name="CTuxDropHint" Grid.Row="1" IsHitTestVisible="False" Visibility="Collapsed"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" BorderThickness="3" CornerRadius="5">
+                    <Border Background="#EA202335" CornerRadius="6" Padding="14,9" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock x:Name="CTuxDropCaption" Foreground="White" TextWrapping="Wrap" TextAlignment="Center" />
+                    </Border>
+                </Border>
             </Grid>
         </Grid>
 
