@@ -8,12 +8,17 @@
 #include "AIToolManager.h"
 #include "CTuxTheme.h"
 #include "LayoutManager.h"
+#include "CTuxSessionView.h"
+#include <functional>
 
 namespace winrt::TerminalApp::implementation
 {
     struct ProjectSidebar : ProjectSidebarT<ProjectSidebar>
     {
         ProjectSidebar();
+        void UpdateSessions(const std::vector<ClickTerminal::SessionView>& sessions);
+        std::function<void(std::wstring)> FocusSession;
+        void ShowSearch();
 
         void Refresh();
         void RefreshTheme();
@@ -45,6 +50,23 @@ namespace winrt::TerminalApp::implementation
                                              const winrt::Windows::UI::Xaml::RoutedEventArgs& e);
 
     private:
+        using Session = ClickTerminal::SessionView;
+        std::unordered_map<std::wstring, std::vector<Session>> _sessions;
+        std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::TextBlock> _badges;
+        std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::TextBlock> _folderLabels;
+        std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::Border> _cards;
+        std::vector<std::pair<std::wstring, std::wstring>> _results;
+        int _filter{};
+        bool _compact{};
+        bool _layoutsCollapsed{};
+        bool _hasSnapshot{};
+        void _SaveView();
+        void _RefreshBadges();
+        void _Highlight(const std::wstring& id);
+        void _Choose(const std::wstring& id, const Windows::UI::Xaml::FrameworkElement& anchor);
+        void _SearchResults();
+        void _OpenResult(size_t index);
+        void _CloseSearch();
         std::unique_ptr<ClickTerminal::ProjectManager> _projectManager;
         std::unique_ptr<ClickTerminal::LayoutManager>  _layoutManager;
         std::unordered_map<std::wstring, bool>                            _activeSessions;

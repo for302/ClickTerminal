@@ -225,6 +225,13 @@ namespace ClickTerminal
 
         // ── v1 → v2: "theme" string became "selectedThemeName" ──────────────
         s.ProjectsConfigPath = NarrowToWide(root.get("projectsConfigPath", "").asString());
+        if (root["compactSidebar"].isBool()) s.CompactSidebar = root["compactSidebar"].asBool();
+        if (root["layoutsCollapsed"].isBool()) s.LayoutsCollapsed = root["layoutsCollapsed"].asBool();
+        if (root["sidebarFilter"].isInt())
+        {
+            const auto filter = root["sidebarFilter"].asInt();
+            if (filter >= 0 && filter <= 2) s.SidebarFilter = filter;
+        }
 
         if (root.isMember("selectedThemeName"))
             s.SelectedThemeName = NarrowToWide(root["selectedThemeName"].asString());
@@ -264,6 +271,9 @@ namespace ClickTerminal
         root["schemaVersion"]      = kCurrentSchemaVersion;
         root["projectsConfigPath"] = WideToNarrow(ProjectsConfigPath);
         root["selectedThemeName"]  = WideToNarrow(SelectedThemeName);
+        root["compactSidebar"] = CompactSidebar;
+        root["layoutsCollapsed"] = LayoutsCollapsed;
+        root["sidebarFilter"] = SidebarFilter;
 
         Json::Value ct(Json::arrayValue);
         for (const auto& t : CustomThemes)

@@ -16,6 +16,8 @@
 
 #include "WindowsPackageManagerFactory.h"
 #include "ProjectSidebar.h"
+#include "CTuxSessionView.h"
+namespace ClickTerminal { class CTuxAgentMonitor; }
 #include "AIToolManager.h"
 #include "LayoutManager.h"
 #include "LayoutPickerDialog.h"
@@ -365,6 +367,13 @@ namespace winrt::TerminalApp::implementation
             bool openedFromSidebar{ false };     // reuse candidate for the AI button
             winrt::weak_ref<winrt::TerminalApp::Tab> tab;
             std::weak_ptr<Pane> pane;
+            winrt::guid connectionId{};
+            uint64_t revision{};
+            uint64_t launched{};
+            bool sawChild{};
+            ClickTerminal::AgentState state{ ClickTerminal::AgentState::Shell };
+            uint32_t used{}, total{};
+            winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::TextBlock> badge;
         };
         std::vector<CTuxPaneSession> _ctuxSessions;
 
@@ -381,8 +390,12 @@ namespace winrt::TerminalApp::implementation
         };
         std::vector<CTuxTabOverlay> _ctuxTabOverlays;
 
-        // ClickTerminal: Claude context-usage monitor tokens per project
-        std::unordered_map<std::wstring, winrt::event_token> _aiOutputTokens;
+        std::shared_ptr<ClickTerminal::CTuxAgentMonitor> _ctuxMonitor;
+        std::vector<ClickTerminal::SessionView> _ctuxViews;
+        void _CTuxRefreshSessions(bool readEvents = false);
+        void _CTuxFocusSession(const std::wstring& id);
+        bool _CTuxCanStop(const CTuxPaneSession& session);
+        void _CTuxUpdateBadge(const CTuxPaneSession& session);
 
         // ClickTerminal: when a pane's foreground program dies without turning
         // mouse/focus reporting off, reset those modes (CTuxIntegration.cpp).
@@ -404,7 +417,6 @@ namespace winrt::TerminalApp::implementation
         bool _CTuxProjectHasRunningAI(const std::wstring& projectId);
         std::wstring _CTuxResolveAICommand(const ClickTerminal::Project& project) const;
         void _CTuxSendWhenReady(const winrt::Microsoft::Terminal::Control::TermControl& ctrl, const winrt::hstring& cmd);
-        void _CTuxAttachContextMonitor(const std::wstring& projectId, const winrt::Microsoft::Terminal::Control::TermControl& ctrl);
         CTuxTabOverlay* _CTuxFindOverlay(const winrt::TerminalApp::Tab& tab);
         void _CTuxRemoveOverlay(const winrt::TerminalApp::Tab& tab);
         void _CTuxRepositionOverlay(const CTuxTabOverlay& ov);

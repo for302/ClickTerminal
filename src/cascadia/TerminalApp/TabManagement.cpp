@@ -433,7 +433,7 @@ namespace winrt::TerminalApp::implementation
             bool sentAny = false;
             for (auto& s : _ctuxSessions)
             {
-                if (!s.aiRunning) continue;
+                if (!s.aiRunning || !_CTuxCanStop(s)) continue;
                 auto sTab = s.tab.get();
                 if (!sTab || sTab != tab) continue;
 
@@ -552,11 +552,6 @@ namespace winrt::TerminalApp::implementation
             if (hadOverlay)
                 _CTuxHideOverlayStrip();
 
-            std::vector<std::wstring> affected;
-            for (auto& s : _ctuxSessions)
-                if (auto t = s.tab.get(); t && t == tab)
-                    affected.push_back(s.projectId);
-
             _ctuxSessions.erase(
                 std::remove_if(_ctuxSessions.begin(), _ctuxSessions.end(),
                                [&](const CTuxPaneSession& s) {
@@ -565,14 +560,7 @@ namespace winrt::TerminalApp::implementation
                                }),
                 _ctuxSessions.end());
 
-            for (const auto& pid : affected)
-            {
-                if (!_CTuxProjectHasRunningAI(pid))
-                {
-                    _aiOutputTokens.erase(pid);
-                    Sidebar().SetSessionActive(hstring{ pid }, false);
-                }
-            }
+            _CTuxRefreshSessions();
         }
 
         _tabs.RemoveAt(tabIndex);

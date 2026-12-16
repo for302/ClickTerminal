@@ -12,6 +12,9 @@ namespace ClickTerminal
         std::wstring ProjectsConfigPath;
         std::wstring SelectedThemeName{ L"CTux Dark" };
         std::vector<CTuxTheme> CustomThemes;
+        bool CompactSidebar{ false };
+        bool LayoutsCollapsed{ false };
+        int SidebarFilter{ 0 };
 
         // Returns the active CTuxTheme (built-in or custom)
         CTuxTheme GetActiveTheme() const;

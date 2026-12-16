@@ -26,6 +26,36 @@ using namespace winrt::Windows::UI::Xaml::Media;
 
 namespace
 {
+    using State = ClickTerminal::AgentState;
+    using View = ClickTerminal::SessionView;
+    const wchar_t* StateLabel(State s)
+    {
+        switch (s)
+        {
+        case State::Working: return L"● 실행 중";
+        case State::Waiting: return L"? 응답 필요";
+        case State::Done: return L"✓ 완료";
+        case State::Error: return L"! 오류";
+        case State::Shell: return L"○ 터미널";
+        default: return L"◇ 미확인";
+        }
+    }
+
+    std::wstring PaneLabel(const View& s, size_t index)
+    {
+        auto text = std::to_wstring(index + 1) + L" · " + s.tool;
+        if (!s.nickname.empty()) text += L" " + s.nickname;
+        text += L"  ";
+        text += StateLabel(s.state);
+        if (s.total) text += L"  " + std::to_wstring(100ull * s.used / s.total) + L"%";
+        return text;
+    }
+
+    size_t WaitingCount(const std::vector<View>& items)
+    {
+        return static_cast<size_t>(std::count_if(items.begin(), items.end(), [](const auto& s) { return s.state == State::Waiting; }));
+    }
+
     static void DbgLog(const wchar_t* msg)
     {
         wchar_t raw[MAX_PATH];
@@ -171,9 +201,85 @@ namespace winrt::TerminalApp::implementation
         _layoutManager = std::make_unique<ClickTerminal::LayoutManager>();
         _layoutManager->LoadLayouts();
 
+        _compact = settings.CompactSidebar;
+        _filter = settings.SidebarFilter;
+        _layoutsCollapsed = settings.LayoutsCollapsed;
+        auto weak = get_weak();
+        auto wire = [weak](const Button& button, int filter) {
+            button.Click([weak, filter](auto&&, auto&&) {
+                if (auto self = weak.get())
+                {
+                    self->_filter = filter;
+                    self->_SaveView();
+                    self->_CloseSearch();
+                }
+            });
+        };
+        MenuFlyout folders;
+        for (const bool collapse : { false, true })
+        {
+            MenuFlyoutItem action;
+            action.Text(collapse ? L"모든 그룹 접기" : L"모든 그룹 펼치기");
+            action.Click([weak, collapse](auto&&, auto&&) {
+                if (const auto self = weak.get())
+                {
+                    self->_filter = 0;
+                    for (const auto& folder : self->_projectManager->GetFolders())
+                        self->_projectManager->SetFolderCollapsed(folder.Id, collapse);
+                    self->_projectManager->SaveProjects();
+                    self->_SaveView();
+                    self->_CloseSearch();
+                }
+            });
+            folders.Items().Append(action);
+        }
+        SidebarHeaderPanel().ContextFlyout(folders);
+        ToolTipService::SetToolTip(ProjectsLabel(), box_value(L"우클릭으로 모든 그룹 펼치기 또는 접기"));
+        wire(FilterAll(), 0);
+        wire(FilterOpen(), 1);
+        wire(FilterWaiting(), 2);
+        DensityButton().Click([weak](auto&&, auto&&) {
+            if (auto self = weak.get())
+            {
+                self->_compact = !self->_compact;
+                self->_SaveView();
+                self->_CloseSearch();
+            }
+        });
+        FindButton().Click([weak](auto&&, auto&&) {
+            if (auto self = weak.get())
+            {
+                if (self->SearchBox().Visibility() == Visibility::Visible) self->_CloseSearch();
+                else self->ShowSearch();
+            }
+        });
+        SearchBox().TextChanged([weak](auto&&, auto&&) {
+            if (auto self = weak.get(); self && self->SearchBox().Visibility() == Visibility::Visible)
+                self->_SearchResults();
+        });
+        SearchBox().KeyDown([weak](auto&&, const Windows::UI::Xaml::Input::KeyRoutedEventArgs& e) {
+            const auto self = weak.get();
+            if (!self) return;
+            const auto key = e.OriginalKey();
+            if (key == Windows::System::VirtualKey::Escape || key == Windows::System::VirtualKey::Enter)
+            {
+                e.Handled(true);
+                if (key == Windows::System::VirtualKey::Escape) self->_CloseSearch();
+                else self->_OpenResult(0);
+                return;
+            }
+            // XAML Islands routes WM_CHAR to the terminal. Leave TSF and shortcuts alone.
+            const auto vk = static_cast<UINT>(key);
+            if (vk == VK_PROCESSKEY || (::GetKeyState(VK_CONTROL) & 0x8000) || (::GetKeyState(VK_MENU) & 0x8000)) return;
+            BYTE keys[256]{};
+            WCHAR chars[4]{};
+            if (::GetKeyboardState(keys) && ::ToUnicode(vk, ::MapVirtualKey(vk, MAPVK_VK_TO_VSC), keys, chars, 4, 0) == 1 && chars[0] >= L' ')
+            {
+                self->SearchBox().SelectedText(hstring{ chars });
+                e.Handled(true);
+            }
+        });
         _ApplyTheme(_activeTheme);
-        DbgLog(L"[Sidebar] ApplyTheme OK");
-        _BuildProjectList();
         DbgLog(L"[Sidebar] BuildProjectList OK");
     }
 
@@ -190,6 +296,7 @@ namespace winrt::TerminalApp::implementation
         {
             SidebarHeaderPanel().Background(MakeBrush(c.SidebarHeaderBg));
             SidebarBodyPanel().Background(MakeBrush(c.SidebarBg));
+            ViewPanel().Background(MakeBrush(c.SidebarBg));
             SidebarFooterPanel().Background(MakeBrush(c.SidebarHeaderBg));
             ProjectsLabel().Foreground(MakeBrush(c.SidebarTextMuted));
         }
@@ -233,12 +340,15 @@ namespace winrt::TerminalApp::implementation
             }
         }
         if (newId == _activeTerminalProjectId) return;
+        const auto previous = _activeTerminalProjectId;
         _activeTerminalProjectId = newId;
-        _BuildProjectList();
+        _Highlight(previous);
+        _Highlight(newId);
     }
 
     void ProjectSidebar::SetSessionActive(const winrt::hstring& projectId, bool active)
     {
+        if (_hasSnapshot) return;
         auto id = std::wstring{ projectId };
         _activeSessions[id] = active;
         if (!active)
@@ -251,6 +361,7 @@ namespace winrt::TerminalApp::implementation
 
     void ProjectSidebar::UpdateContextUsage(const winrt::hstring& projectId, uint32_t usedTokens, uint32_t totalTokens)
     {
+        if (_hasSnapshot) return;
         auto id = std::wstring{ projectId };
         _contextUsage[id] = { usedTokens, totalTokens };
 
@@ -272,20 +383,245 @@ namespace winrt::TerminalApp::implementation
         _BuildProjectList();
     }
 
+    void ProjectSidebar::_SaveView()
+    {
+        auto settings = ClickTerminal::CTuxSettings::Load();
+        settings.CompactSidebar = _compact;
+        settings.SidebarFilter = _filter;
+        settings.LayoutsCollapsed = _layoutsCollapsed;
+        settings.Save();
+    }
+
+    void ProjectSidebar::UpdateSessions(const std::vector<ClickTerminal::SessionView>& sessions)
+    {
+        _hasSnapshot = true;
+        auto old = std::move(_sessions);
+        _sessions.clear();
+        for (const auto& item : sessions) _sessions[item.projectId].push_back(item);
+        auto previous = std::move(_activeSessions);
+        _activeSessions.clear();
+        _contextUsage.clear();
+        bool rebuild = false;
+        for (const auto& [id, items] : _sessions)
+        {
+            const auto& before = old[id];
+            if ((_filter == 1 && before.empty()) ||
+                (_filter == 2 && !WaitingCount(before) != !WaitingCount(items))) rebuild = true;
+            old.erase(id);
+            const auto running = std::find_if(items.begin(), items.end(), [](const auto& s) { return s.aiRunning; });
+            if (running != items.end())
+            {
+                _activeSessions[id] = true;
+                if (!previous[id] && !_compact) rebuild = true;
+                const auto usage = items.size() == 1 ? std::pair{ running->used, running->total } : std::pair<uint32_t, uint32_t>{};
+                _contextUsage[id] = usage;
+                if (const auto meter = _meterControls.find(id); meter != _meterControls.end())
+                {
+                    meter->second.Visibility(usage.second ? Visibility::Visible : Visibility::Collapsed);
+                    if (usage.second) winrt::get_self<implementation::ContextMeter>(meter->second)->SetUsage(usage.first, usage.second);
+                }
+            }
+        }
+        if (_filter && !old.empty()) rebuild = true;
+        if (!_compact && previous != _activeSessions) rebuild = true;
+        if (rebuild || SearchBox().Visibility() == Visibility::Visible) _BuildProjectList();
+        else _RefreshBadges();
+    }
+
+    void ProjectSidebar::_RefreshBadges()
+    {
+        size_t totalWaiting = 0;
+        for (const auto& [id, items] : _sessions) totalWaiting += WaitingCount(items);
+        FilterWaiting().Content(box_value(hstring{ totalWaiting ? L"응답 필요 " + std::to_wstring(totalWaiting) : L"응답 필요" }));
+        std::unordered_map<std::wstring, std::pair<size_t, size_t>> groups;
+        for (const auto& p : _projectManager->GetAllProjects())
+        {
+            const auto it = _sessions.find(p.Id);
+            const auto badge = _badges.find(p.Id);
+            if (it == _sessions.end())
+            {
+                if (badge != _badges.end()) badge->second.Visibility(Visibility::Collapsed);
+                continue;
+            }
+            const auto& items = it->second;
+            const auto waiting = WaitingCount(items);
+            auto& count = groups[p.FolderId];
+            count.first += items.size();
+            count.second += waiting;
+            if (badge == _badges.end()) continue;
+            auto state = items.front().state;
+            for (const auto preferred : { State::Working, State::Error, State::Waiting })
+                if (std::any_of(items.begin(), items.end(), [preferred](const auto& s) { return s.state == preferred; })) state = preferred;
+            const auto light = _activeTheme.IsLightMode;
+            auto color = _activeTheme.Colors.SidebarTextMuted;
+            if (state == State::Done) color = light ? L"#10613A" : L"#74D89D";
+            if (state == State::Working) color = light ? L"#1458A0" : L"#83C5FF";
+            if (state == State::Waiting) color = light ? L"#954400" : L"#FFC16A";
+            if (state == State::Error) color = light ? L"#B82020" : L"#FF8E8E";
+            const auto& label = badge->second;
+            label.Visibility(Visibility::Visible);
+            label.Text(hstring{ std::wstring{ StateLabel(state) } + L" " + std::to_wstring(waiting ? waiting : items.size()) });
+            label.Foreground(MakeBrush(color));
+            std::wstring tip;
+            for (size_t i = 0; i < items.size(); ++i) tip += (i ? L"\n" : L"") + PaneLabel(items[i], i);
+            ToolTipService::SetToolTip(label, box_value(hstring{ tip }));
+        }
+        for (const auto& folder : _projectManager->GetFolders())
+        {
+            if (auto it = _folderLabels.find(folder.Id); it != _folderLabels.end())
+            {
+                const auto [open, waiting] = groups[folder.Id];
+                auto title = folder.Name;
+                if (open) title += L"  · " + std::to_wstring(open);
+                if (waiting) title += L"  ? " + std::to_wstring(waiting);
+                it->second.Text(hstring{ title });
+            }
+        }
+    }
+
+    void ProjectSidebar::_Choose(const std::wstring& id, const FrameworkElement& anchor)
+    {
+        const auto found = _sessions.find(id);
+        if (found == _sessions.end())
+        {
+            OpenTerminalRequested.raise(*this, hstring{ id });
+            return;
+        }
+        std::vector<Session> options;
+        for (const auto& item : found->second)
+            if (_filter != 2 || item.state == State::Waiting) options.push_back(item);
+        std::stable_partition(options.begin(), options.end(), [](const auto& item) { return item.state == State::Waiting; });
+        if (options.size() == 1)
+        {
+            if (FocusSession) FocusSession(options.front().id);
+            return;
+        }
+        MenuFlyout menu;
+        for (size_t i = 0; i < options.size(); ++i)
+        {
+            MenuFlyoutItem entry;
+            entry.Text(hstring{ PaneLabel(options[i], i) });
+            entry.Click([weak = get_weak(), key = options[i].id](auto&&, auto&&) {
+                if (auto self = weak.get(); self && self->FocusSession) self->FocusSession(key);
+            });
+            menu.Items().Append(entry);
+        }
+        menu.ShowAt(anchor);
+    }
+
+    void ProjectSidebar::ShowSearch()
+    {
+        SearchBox().Visibility(Visibility::Visible);
+        _BuildProjectList();
+        SearchBox().Focus(FocusState::Programmatic);
+        SearchBox().SelectAll();
+    }
+
+    void ProjectSidebar::_CloseSearch()
+    {
+        SearchBox().Visibility(Visibility::Collapsed);
+        SearchBox().Text(L"");
+        _results.clear();
+        _BuildProjectList();
+    }
+
+    void ProjectSidebar::_OpenResult(size_t index)
+    {
+        if (index >= _results.size()) return;
+        const auto [project, key] = _results[index];
+        _CloseSearch();
+        if (key.empty()) OpenTerminalRequested.raise(*this, hstring{ project });
+        else if (FocusSession) FocusSession(key);
+    }
+
+    void ProjectSidebar::_SearchResults()
+    {
+        auto panel = ProjectListPanel().Children();
+        panel.Clear();
+        _results.clear();
+        const std::wstring query{ SearchBox().Text() };
+        const auto projects = _projectManager->GetAllProjects();
+        std::unordered_map<std::wstring, std::wstring> groupNames;
+        for (const auto& folder : _projectManager->GetFolders())
+            groupNames.emplace(folder.Id, folder.Name);
+        auto add = [&](const std::wstring& title, const std::wstring& project, const std::wstring& key) {
+            if (!query.empty() && ::FindStringOrdinal(FIND_FROMSTART, title.c_str(), -1, query.c_str(), -1, TRUE) < 0) return;
+            Button row;
+            row.HorizontalAlignment(HorizontalAlignment::Stretch);
+            row.HorizontalContentAlignment(HorizontalAlignment::Left);
+            TextBlock caption;
+            caption.Text(hstring{ title });
+            caption.TextWrapping(TextWrapping::Wrap);
+            caption.FontSize(12);
+            row.Content(caption);
+            row.Click([weak = get_weak(), index = _results.size()](auto&&, auto&&) {
+                if (auto self = weak.get()) self->_OpenResult(index);
+            });
+            panel.Append(row);
+            _results.emplace_back(project, key);
+        };
+        for (bool waiting : { true, false })
+        {
+            for (const auto& p : projects)
+            {
+                const auto group = groupNames.find(p.FolderId);
+                const auto title = group == groupNames.end() ? p.Name : group->second + L" / " + p.Name;
+                if (const auto it = _sessions.find(p.Id); it != _sessions.end())
+                {
+                    for (size_t i = 0; i < it->second.size(); ++i)
+                    {
+                        const auto& item = it->second[i];
+                        if ((item.state == State::Waiting) == waiting)
+                            add(title + L" · " + PaneLabel(item, i), p.Id, item.id);
+                    }
+                }
+                else if (!waiting) add(title, p.Id, L"");
+            }
+        }
+        if (_results.empty())
+        {
+            TextBlock empty;
+            empty.Text(L"검색 결과가 없습니다.");
+            panel.Append(empty);
+        }
+    }
+
     void ProjectSidebar::_BuildProjectList()
     {
+        _badges.clear();
+        _folderLabels.clear();
+        _cards.clear();
         _meterControls.clear();
         ProjectListPanel().Children().Clear();
-
-        _BuildLayoutSection();
+        FilterAll().Opacity(_filter == 0 ? 1 : 0.65);
+        FilterOpen().Opacity(_filter == 1 ? 1 : 0.65);
+        FilterWaiting().Opacity(_filter == 2 ? 1 : 0.65);
+        ToolTipService::SetToolTip(DensityButton(), box_value(_compact ? hstring{ L"상세 보기" } : hstring{ L"간단 보기" }));
+        if (SearchBox().Visibility() == Visibility::Visible)
+        {
+            _SearchResults();
+            return;
+        }
+        if (!_filter) _BuildLayoutSection();
 
         auto projects = _projectManager->GetAllProjects(); // Order asc
         auto folders  = _projectManager->GetFolders();     // Order asc
+        if (_filter)
+        {
+            std::erase_if(projects, [&](const auto& project) {
+                const auto it = _sessions.find(project.Id);
+                return it == _sessions.end() || (_filter == 2 && !WaitingCount(it->second));
+            });
+            std::erase_if(folders, [&](const auto& folder) {
+                return std::none_of(projects.begin(), projects.end(), [&](const auto& p) { return p.FolderId == folder.Id; });
+            });
+        }
 
         if (projects.empty() && folders.empty())
         {
             TextBlock emptyText;
-            emptyText.Text(L"프로젝트가 없습니다.\n+ 버튼으로 추가하세요.");
+            emptyText.Text(_filter == 2 ? L"응답이 필요한 페인이 없습니다." : _filter ? L"열린 프로젝트가 없습니다." : L"프로젝트가 없습니다.\n+ 버튼으로 추가하세요.");
+            _RefreshBadges();
             emptyText.FontSize(12.0);
             emptyText.Opacity(0.5);
             emptyText.TextWrapping(TextWrapping::Wrap);
@@ -304,7 +640,7 @@ namespace winrt::TerminalApp::implementation
         for (const auto& folder : folders)
         {
             const auto folderId  = folder.Id;
-            const bool collapsed = folder.Collapsed;
+            const bool collapsed = !_filter && folder.Collapsed;
 
             // Header row: [▶/▼ chevron] [folder name] — click toggles collapse
             Border header;
@@ -334,6 +670,7 @@ namespace winrt::TerminalApp::implementation
             headerPanel.Children().Append(folderIcon);
 
             TextBlock folderName;
+            _folderLabels.emplace(folder.Id, folderName);
             folderName.Text(hstring{ folder.Name });
             folderName.FontSize(11.0);
             folderName.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
@@ -343,11 +680,13 @@ namespace winrt::TerminalApp::implementation
             headerPanel.Children().Append(folderName);
 
             header.Child(headerPanel);
+            header.IsHitTestVisible(!_filter);
             header.Tapped([folderId, collapsed, weakSelf = get_weak()](
                               const IInspectable&,
                               const winrt::Windows::UI::Xaml::Input::TappedRoutedEventArgs&) {
                 if (auto self = weakSelf.get())
                 {
+                    if (self->_filter) return;
                     self->_projectManager->SetFolderCollapsed(folderId, !collapsed);
                     self->_projectManager->SaveProjects();
                     self->_BuildProjectList();
@@ -374,6 +713,7 @@ namespace winrt::TerminalApp::implementation
             if (!project.FolderId.empty() && isKnownFolder(project.FolderId)) continue;
             ProjectListPanel().Children().Append(_BuildProjectCard(project));
         }
+        _RefreshBadges();
     }
 
     static GridLength MakeStar()
@@ -409,7 +749,15 @@ namespace winrt::TerminalApp::implementation
             headerRow.Margin({ 2, 2, 2, 4 });
 
             TextBlock sectionLabel;
-            sectionLabel.Text(L"LAYOUTS");
+            sectionLabel.Text(_layoutsCollapsed ? L"▶  LAYOUTS" : L"▼  LAYOUTS");
+            sectionLabel.Tapped([weak = get_weak()](auto&&, auto&&) {
+                if (auto self = weak.get())
+                {
+                    self->_layoutsCollapsed = !self->_layoutsCollapsed;
+                    self->_SaveView();
+                    self->_BuildProjectList();
+                }
+            });
             sectionLabel.FontSize(9.0);
             sectionLabel.Opacity(0.45);
             sectionLabel.VerticalAlignment(VerticalAlignment::Center);
@@ -459,6 +807,7 @@ namespace winrt::TerminalApp::implementation
             headerRow.Children().Append(addBtn);
         }
         ProjectListPanel().Children().Append(headerRow);
+        if (_layoutsCollapsed) return;
 
         for (const auto& layout : layouts)
             ProjectListPanel().Children().Append(_BuildLayoutCard(layout));
@@ -555,11 +904,22 @@ namespace winrt::TerminalApp::implementation
         return outer;
     }
 
+    void ProjectSidebar::_Highlight(const std::wstring& id)
+    {
+        const auto it = _cards.find(id);
+        if (it == _cards.end()) return;
+        const auto& card = it->second;
+        const bool current = id == _activeTerminalProjectId;
+        const double vertical = _compact ? 3.0 : 8.0;
+        card.BorderThickness({ current ? 3.0 : 0.0, 0, 0, 0 });
+        card.BorderBrush(MakeBrush(_activeTheme.Colors.SidebarText));
+        card.Padding({ current ? 7.0 : 10.0, vertical, 8, vertical });
+    }
+
     winrt::Windows::UI::Xaml::UIElement ProjectSidebar::_BuildProjectCard(const ClickTerminal::Project& project)
     {
         auto projectId = project.Id;
         bool isActive         = _activeSessions.count(projectId) && _activeSessions.at(projectId);
-        bool isActiveTerminal = (projectId == _activeTerminalProjectId);
 
         // Outer border/card — slightly lighter/darker than sidebar body based on theme
         Border outer;
@@ -568,19 +928,8 @@ namespace winrt::TerminalApp::implementation
         outer.CornerRadius({ 6, 6, 6, 6 });
         outer.Background(SolidColorBrush{ CardColor(_activeTheme.Colors.SidebarBg, _activeTheme.IsLightMode) });
 
-        // Active terminal project: colored left-edge accent bar + slightly brighter background
-        if (isActiveTerminal)
-        {
-            outer.BorderThickness({ 3, 0, 0, 0 });
-            outer.BorderBrush(SolidColorBrush{ ParseHexColor(_activeTheme.Colors.SidebarText) });
-            outer.Padding({ 8, 8, 10, 8 }); // compensate left padding for the 3px border
-            auto bg = CardColor(_activeTheme.Colors.SidebarBg, _activeTheme.IsLightMode);
-            int shift = _activeTheme.IsLightMode ? -15 : 12;
-            bg.R = static_cast<uint8_t>(std::clamp((int)bg.R + shift, 0, 255));
-            bg.G = static_cast<uint8_t>(std::clamp((int)bg.G + shift, 0, 255));
-            bg.B = static_cast<uint8_t>(std::clamp((int)bg.B + shift, 0, 255));
-            outer.Background(SolidColorBrush{ bg });
-        }
+        _cards.emplace(projectId, outer);
+        _Highlight(projectId);
 
         // Main vertical stack
         StackPanel panel;
@@ -603,8 +952,18 @@ namespace winrt::TerminalApp::implementation
         nameText.TextTrimming(TextTrimming::CharacterEllipsis);
         nameText.VerticalAlignment(VerticalAlignment::Center);
         nameText.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-        Grid::SetColumn(nameText, 0);
-        nameRow.Children().Append(nameText);
+        Button jump;
+        jump.HorizontalAlignment(HorizontalAlignment::Stretch);
+        jump.HorizontalContentAlignment(HorizontalAlignment::Left);
+        jump.Padding({ 0, 0, 0, 0 });
+        jump.BorderThickness({ 0, 0, 0, 0 });
+        jump.Background(SolidColorBrush{ Windows::UI::Color{ 0, 0, 0, 0 } });
+        jump.Content(nameText);
+        ToolTipService::SetToolTip(jump, box_value(hstring{ project.Name + L"\n" + project.FolderPath }));
+        jump.Click([projectId, weak = get_weak()](const IInspectable& sender, const RoutedEventArgs&) {
+            if (auto self = weak.get()) self->_Choose(projectId, sender.as<FrameworkElement>());
+        });
+        nameRow.Children().Append(jump);
 
         const wchar_t* typeLabel = L"web";
         if (project.Type == ClickTerminal::ProjectType::App)        typeLabel = L"app";
@@ -617,14 +976,24 @@ namespace winrt::TerminalApp::implementation
         typeBadge.VerticalAlignment(VerticalAlignment::Center);
         typeBadge.Margin({ 4, 0, 0, 0 });
         typeBadge.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-        Grid::SetColumn(typeBadge, 1);
-        nameRow.Children().Append(typeBadge);
-
-        // ⚙ Settings button — direct click opens edit dialog
+        if (!_compact)
+        {
+            Grid::SetColumn(typeBadge, 1);
+            nameRow.Children().Append(typeBadge);
+        }
+        TextBlock badge;
+        badge.FontSize(11);
+        badge.VerticalAlignment(VerticalAlignment::Center);
+        badge.Visibility(Visibility::Collapsed);
+        badge.Tapped([projectId, weak = get_weak()](const IInspectable& sender, const Windows::UI::Xaml::Input::TappedRoutedEventArgs&) {
+            if (auto self = weak.get()) self->_Choose(projectId, sender.as<FrameworkElement>());
+        });
+        _badges.emplace(projectId, badge);
+        // Keep project actions reachable at both densities.
         Button menuBtn;
         FontIcon gearMenuIcon;
         gearMenuIcon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));
-        gearMenuIcon.Glyph(L"\xE713");
+        gearMenuIcon.Glyph(L"\xE712");
         gearMenuIcon.FontSize(10.0);
         gearMenuIcon.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
         menuBtn.Content(gearMenuIcon);
@@ -633,13 +1002,37 @@ namespace winrt::TerminalApp::implementation
         menuBtn.Padding({ 0, 0, 0, 0 });
         menuBtn.VerticalAlignment(VerticalAlignment::Center);
         menuBtn.Margin({ 2, 0, 0, 0 });
-        menuBtn.Click([projectId, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
+        ToolTipService::SetToolTip(menuBtn, box_value(L"프로젝트 메뉴"));
+        MenuFlyout actions;
+        if (!project.AIConfig.DefaultTool.empty())
+        {
+            MenuFlyoutItem start;
+            start.Text(hstring{ L"새 AI 세션 시작 · " + project.AIConfig.DefaultTool });
+            start.Click([projectId, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
+                if (auto self = weakSelf.get())
+                    self->StartAIRequested.raise(*self, hstring{ projectId });
+            });
+            actions.Items().Append(start);
+        }
+        MenuFlyoutItem edit;
+        edit.Text(L"프로젝트 설정");
+        edit.Click([projectId, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
             if (auto self = weakSelf.get())
                 self->_ShowEditDialog(projectId);
         });
+        actions.Items().Append(edit);
+        menuBtn.Flyout(actions);
 
         Grid::SetColumn(menuBtn, 2);
         nameRow.Children().Append(menuBtn);
+        if (_compact)
+        {
+            Grid::SetColumn(badge, 1);
+            nameRow.Children().Append(badge);
+            outer.Child(nameRow);
+            return outer;
+        }
+        panel.Children().Append(badge);
 
         // URL icon buttons — to the right of gear
         {
@@ -776,11 +1169,12 @@ namespace winrt::TerminalApp::implementation
 
                 // Context meter
                 winrt::TerminalApp::ContextMeter meter;
-                if (_contextUsage.count(projectId))
+                if (_contextUsage.count(projectId) && _contextUsage.at(projectId).second)
                 {
                     auto [used, total] = _contextUsage.at(projectId);
                     winrt::get_self<implementation::ContextMeter>(meter)->SetUsage(used, total);
                 }
+                else meter.Visibility(Visibility::Collapsed);
                 meter.Margin({ 4, 0, 0, 0 });
                 meter.VerticalAlignment(VerticalAlignment::Center);
                 _meterControls[projectId] = meter;

@@ -175,6 +175,24 @@ if ($cw) {
 
     $tokens = ''
     $size = [double]$cw.context_window_size
+    # Share only the current window estimate. Do not publish cumulative usage.
+    if ($size -gt 0 -and $null -ne $cw.used_percentage -and $env:WT_SESSION -and $d.session_id) {
+        try {
+            $dir = Join-Path $env:USERPROFILE 'AppData\Local\ClickTerminal\agents'
+            if ([IO.Directory]::Exists($dir)) {
+                $path = Join-Path $dir (([guid]$env:WT_SESSION).ToString('D') + '.ctx')
+                $json = @{session=[string]$d.session_id; used=[long]($size * $pct / 100); total=[long]$size} | ConvertTo-Json -Compress
+                if (![IO.File]::Exists($path) -or [IO.File]::ReadAllText($path) -ne $json) {
+                    $tmp = $path + '.' + $PID + '.tmp'
+                    [IO.File]::WriteAllText($tmp, $json)
+                    if ([IO.File]::Exists($path)) {
+                        [IO.File]::Replace($tmp, $path, $tmp + '.old')
+                        [IO.File]::Delete($tmp + '.old')
+                    } else { [IO.File]::Move($tmp, $path) }
+                }
+            }
+        } catch {}
+    }
     if ($size -gt 0) {
         $used = [double]$cw.total_input_tokens + [double]$cw.total_output_tokens
         $tokens = ' (' + (Format-Tokens $used) + '/' + (Format-Tokens $size) + ')'

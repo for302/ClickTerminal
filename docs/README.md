@@ -12,6 +12,8 @@ ClickTerminal은 Windows Terminal 오픈소스를 기반으로 멀티 AI 도구 
 | [04-build-deploy.md](04-build-deploy.md) | 빌드 및 배포 프로세스 전체 |
 | [05-known-issues.md](05-known-issues.md) | 알려진 버그 패턴 및 해결책 |
 | [06-feature-flows.md](06-feature-flows.md) | 기능별 코드 흐름 상세 |
+| [07-development-roadmap.md](07-development-roadmap.md) | v0.044 기준 초기 개발 계획 |
+| [08-ctux-060.md](08-ctux-060.md) | v0.060 사용법, 연동 범위, 검증 현황 |
 
 ## 빠른 참조
 

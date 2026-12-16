@@ -1075,15 +1075,33 @@ namespace winrt::TerminalApp::implementation
         // throughout the entire tree.
         if (auto neighbor = _rootPane->NavigateDirection(_activePane, direction, _mruPanes))
         {
-            // SwapPanes will refocus the terminal to make sure that it has focus
-            // even after moving.
-            _changingActivePane = true;
-            const auto res = _rootPane->SwapPanes(_activePane, neighbor);
-            _changingActivePane = false;
-            return res;
+            return CTuxSwapPanes(_activePane, neighbor);
         }
 
         return false;
+    }
+
+    bool Tab::CTuxSwapPanes(std::shared_ptr<Pane> source, std::shared_ptr<Pane> target)
+    {
+        ASSERT_UI_THREAD();
+        if (!_rootPane || !source || !target || source == target || IsZoomed())
+        {
+            return false;
+        }
+
+        {
+            const auto restore = wil::scope_exit([this, previous = _changingActivePane]() { _changingActivePane = previous; });
+            _changingActivePane = true;
+            if (!_rootPane->SwapPanes(source, target))
+            {
+                return false;
+            }
+        }
+        if (CTuxOnPaneSwap)
+        {
+            CTuxOnPaneSwap(source, target);
+        }
+        return true;
     }
 
     bool Tab::FocusPane(const uint32_t id)
