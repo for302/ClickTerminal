@@ -14,6 +14,7 @@
 #include <sstream>
 #include <ShlObj.h>
 #include <fstream>
+#include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.System.Threading.h>
@@ -41,14 +42,20 @@ namespace
         }
     }
 
+    bool ContextWarning(const View& s)
+    {
+        return s.aiRunning && s.total && uint64_t{ s.used } * 5 >= uint64_t{ s.total } * 4;
+    }
+
     std::wstring PaneLabel(const View& s, size_t index)
     {
         auto text = std::to_wstring(index + 1) + L" · " + (s.tool.empty() ? s.shell : s.tool);
         if (!s.sessionName.empty()) text += L" · " + s.sessionName;
-        if (!s.nickname.empty()) text += L" " + s.nickname;
+        if (!s.nickname.empty()) text += L" · " + s.nickname;
         text += L"  ";
         text += StateLabel(s.state);
         if (s.total) text += L"  " + std::to_wstring(100ull * s.used / s.total) + L"%";
+        if (ContextWarning(s)) text += L" · 컨텍스트 80% 이상";
         return text;
     }
 
@@ -446,7 +453,7 @@ namespace winrt::TerminalApp::implementation
                 const auto& item = items[i];
                 if (!_rows.count(item.id)) continue;
                 auto row = _rows.at(item.id);
-                auto label = _labels.at(item.id);
+                const auto& labels = _labels.at(item.id);
                 row.BorderThickness({ 2, 0, 0, 0 });
                 row.BorderBrush(MakeBrush(item.focused ? _activeTheme.Colors.SidebarText : _activeTheme.Colors.SidebarBg));
                 row.Background(MakeBrush(item.focused ? _activeTheme.Colors.SidebarHeaderBg : _activeTheme.Colors.SidebarBg));
@@ -456,16 +463,45 @@ namespace winrt::TerminalApp::implementation
                 if (item.state == State::Waiting) color = light ? L"#954400" : L"#FFC16A";
                 if (item.state == State::Done) color = light ? L"#10613A" : L"#74D89D";
                 if (item.state == State::Error) color = light ? L"#B82020" : L"#FF8E8E";
-                label.Foreground(MakeBrush(color));
-                auto name = item.aiRunning ? item.tool : item.shell;
-                if (name == L"claude") name = L"Claude Code";
-                if (name == L"codex") name = L"Codex";
-                if (name == L"gemini") name = L"Gemini";
-                const bool named = !item.sessionName.empty();
-                if (named) name = item.sessionName;
-                else if (!item.nickname.empty()) name += L" · " + item.nickname;
-                label.Text(hstring{ std::wstring(1, StateLabel(item.state)[0]) + L"  " + name +
-                    (!named && items.size() > 1 ? L"  #" + std::to_wstring(i + 1) : L"") });
+                auto tool = item.aiRunning ? item.tool : item.shell;
+                auto iconColor = _activeTheme.Colors.SidebarText;
+                const wchar_t* icon = L">_";
+                if (tool == L"claude")
+                {
+                    tool = L"Claude Code";
+                    icon = L"✳";
+                    iconColor = light ? L"#A6471A" : L"#F6A478";
+                }
+                else if (tool == L"codex")
+                {
+                    tool = L"Codex";
+                    icon = L"‹›";
+                    iconColor = light ? L"#096A62" : L"#73D8C3";
+                }
+                else if (tool == L"gemini")
+                {
+                    tool = L"Gemini";
+                    icon = L"✦";
+                    iconColor = light ? L"#4643AC" : L"#ACACFF";
+                }
+                labels.icon.Text(icon);
+                labels.icon.Foreground(MakeBrush(iconColor));
+                const bool warn = ContextWarning(item);
+                const bool detailed = !_compact && item.aiRunning;
+                auto name = item.nickname.empty() ? item.sessionName : item.nickname;
+                if (name.empty())
+                    name = tool + (items.size() > 1 ? L"  #" + std::to_wstring(i + 1) : L"");
+                if (!detailed)
+                    name = (warn ? L"⚠ " : L"") + std::wstring(1, StateLabel(item.state)[0]) + L"  " + name;
+                labels.name.Text(hstring{ name });
+                labels.name.Foreground(MakeBrush(detailed ? _activeTheme.Colors.SidebarText : color));
+                labels.status.Visibility(detailed ? Visibility::Visible : Visibility::Collapsed);
+                if (detailed)
+                {
+                    labels.status.Foreground(MakeBrush(color));
+                    labels.status.Text(hstring{ std::wstring{ StateLabel(item.state) } +
+                        (warn ? L"  ·  ⚠ 80% 이상" : L"") });
+                }
                 auto tip = PaneLabel(item, i);
                 if (auto ring = _rings.find(item.id); ring != _rings.end())
                 {
@@ -473,7 +509,8 @@ namespace winrt::TerminalApp::implementation
                     tip += item.total ? L"\n" + std::to_wstring(item.used) + L" / " + std::to_wstring(item.total) + L" 토큰" :
                         std::wstring{ L"\n사용량 대기 중 · CLI 훅 또는 Claude 상태줄 연결을 확인하세요." };
                 }
-                ToolTipService::SetToolTip(row, box_value(hstring{ tip }));
+                winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(row, hstring{ tip });
+                ToolTipService::SetToolTip(row, box_value(hstring{ tip + L"\n우클릭으로 터미널 관리" }));
             }
         }
         size_t totalWaiting = 0;
@@ -569,14 +606,26 @@ namespace winrt::TerminalApp::implementation
             row.Padding({ 9, 1, 4, 1 });
             row.Margin({ 12, 0, 0, 0 });
             Grid content;
-            TextBlock label;
-            label.VerticalAlignment(VerticalAlignment::Center);
-            label.FontSize(12);
-            label.TextTrimming(TextTrimming::CharacterEllipsis);
-            content.Children().Append(label);
+            SessionLabels labels;
+            labels.icon.FontFamily(Media::FontFamily{ L"Segoe UI Symbol" });
+            labels.icon.FontSize(14);
+            labels.icon.Width(19);
+            labels.icon.TextAlignment(winrt::Windows::UI::Xaml::TextAlignment::Center);
+            labels.icon.HorizontalAlignment(HorizontalAlignment::Left);
+            labels.icon.VerticalAlignment(VerticalAlignment::Center);
+            content.Children().Append(labels.icon);
+            StackPanel text;
+            text.VerticalAlignment(VerticalAlignment::Center);
+            text.Margin({ 23, 1, s.aiRunning ? 36.0 : 0.0, 1 });
+            labels.name.FontSize(12);
+            labels.status.FontSize(10);
+            labels.name.TextTrimming(TextTrimming::CharacterEllipsis);
+            labels.status.TextTrimming(TextTrimming::CharacterEllipsis);
+            text.Children().Append(labels.name);
+            text.Children().Append(labels.status);
+            content.Children().Append(text);
             if (s.aiRunning)
             {
-                label.Margin({ 0, 0, 36, 0 });
                 winrt::TerminalApp::ContextMeter meter;
                 meter.HorizontalAlignment(HorizontalAlignment::Right);
                 content.Children().Append(meter);
@@ -586,9 +635,68 @@ namespace winrt::TerminalApp::implementation
             row.Click([key = s.id, weak = get_weak()](auto&&, auto&&) {
                 if (auto self = weak.get(); self && self->FocusSession) self->FocusSession(key);
             });
-            _labels.emplace(s.id, label);
+            MenuFlyout actions;
+            MenuFlyoutItem rename;
+            rename.Text(L"터미널 별명 변경");
+            rename.Click([key = s.id, weak = get_weak()](auto&&, auto&&) {
+                if (auto self = weak.get()) self->_RenameSession(key);
+            });
+            actions.Items().Append(rename);
+            MenuFlyoutItem move;
+            move.Text(L"새 탭으로 이동");
+            move.Click([key = s.id, weak = get_weak()](auto&&, auto&&) {
+                if (auto self = weak.get(); self && self->MoveSessionToNewTab) self->MoveSessionToNewTab(key);
+            });
+            actions.Items().Append(move);
+            actions.Items().Append(MenuFlyoutSeparator{});
+            MenuFlyoutItem close;
+            close.Text(L"터미널 닫기…");
+            close.Click([key = s.id, weak = get_weak()](auto&&, auto&&) {
+                if (auto self = weak.get(); self && self->CloseSession) self->CloseSession(key);
+            });
+            actions.Items().Append(close);
+            row.ContextFlyout(actions);
+            _labels.emplace(s.id, labels);
             _rows.emplace(s.id, row);
             panel.Children().Append(row);
+        }
+    }
+
+    safe_void_coroutine ProjectSidebar::_RenameSession(std::wstring key)
+    {
+        auto weak = get_weak();
+        TextBox input;
+        input.Header(box_value(L"비워 두면 원래 이름을 표시합니다."));
+        input.MaxLength(80);
+        // Read the current nickname at invocation, not when the menu was built.
+        for (const auto& group : _sessions)
+            for (const auto& session : group.second)
+                if (session.id == key)
+                {
+                    input.Text(hstring{ session.nickname });
+                    input.PlaceholderText(hstring{ session.sessionName });
+                }
+        ContentDialog dialog;
+        dialog.Title(box_value(L"터미널 별명 변경"));
+        dialog.Content(input);
+        dialog.PrimaryButtonText(L"저장");
+        dialog.CloseButtonText(L"취소");
+        dialog.DefaultButton(ContentDialogButton::Primary);
+        dialog.XamlRoot(XamlRoot());
+        dialog.RequestedTheme(_activeTheme.IsLightMode ? ElementTheme::Light : ElementTheme::Dark);
+        try
+        {
+            const auto result = co_await dialog.ShowAsync();
+            if (result != ContentDialogResult::Primary) co_return;
+        }
+        catch (const winrt::hresult_error&) { co_return; }
+        if (auto self = weak.get(); self && self->RenameSession)
+        {
+            std::wstring name{ input.Text() };
+            const auto first = name.find_first_not_of(L" \t\r\n");
+            if (first == std::wstring::npos) name.clear();
+            else name = name.substr(first, name.find_last_not_of(L" \t\r\n") - first + 1);
+            self->RenameSession(key, name);
         }
     }
 

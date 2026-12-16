@@ -19,6 +19,8 @@ namespace winrt::TerminalApp::implementation
         void OnSidebarToggleClick(const winrt::Windows::Foundation::IInspectable& sender,
                                   const winrt::Windows::UI::Xaml::RoutedEventArgs& e);
 
+        auto CTuxWorkspaceButton() { return WorkspaceButton(); }
+
         // Apply CTux theme colors directly (called from TerminalPage)
         void ApplyTheme(winrt::Windows::UI::Color stripBg, winrt::Windows::UI::Color tabItemBg, winrt::Windows::UI::Color textColor);
 

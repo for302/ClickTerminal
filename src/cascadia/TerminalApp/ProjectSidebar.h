@@ -19,6 +19,9 @@ namespace winrt::TerminalApp::implementation
         ProjectSidebar();
         void UpdateSessions(const std::vector<ClickTerminal::SessionView>& sessions);
         std::function<void(std::wstring)> FocusSession;
+        std::function<void(std::wstring, std::wstring)> RenameSession;
+        std::function<void(std::wstring)> MoveSessionToNewTab;
+        std::function<void(std::wstring)> CloseSession;
         void ShowSearch();
 
         void Refresh();
@@ -69,7 +72,12 @@ namespace winrt::TerminalApp::implementation
         std::unordered_map<std::wstring, bool> _collapsed;
         std::unordered_map<std::wstring, std::wstring> _recent;
         std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::Button> _rows;
-        std::unordered_map<std::wstring, Windows::UI::Xaml::Controls::TextBlock> _labels;
+        struct SessionLabels
+        {
+            Windows::UI::Xaml::Controls::TextBlock icon, name, status;
+        };
+        std::unordered_map<std::wstring, SessionLabels> _labels;
+        safe_void_coroutine _RenameSession(std::wstring key);
         std::unordered_map<std::wstring, winrt::TerminalApp::ContextMeter> _rings;
         void _SearchResults();
         void _OpenResult(size_t index);

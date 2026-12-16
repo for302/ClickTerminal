@@ -34,7 +34,7 @@
                     <StackPanel Orientation="Horizontal"
                                 VerticalAlignment="Center">
                         <TextBlock x:Name="CTuxHeaderText"
-                                   Text="CTux v0.066"
+                                   Text="CTux v0.068"
                                    FontSize="14"
                                    FontWeight="Bold"
                                    VerticalAlignment="Center"
@@ -54,6 +54,9 @@
                                       FontSize="13"
                                       Glyph="&#xE700;" />
                         </Button>
+                        <Button x:Name="WorkspaceButton" Content="작업 ▾" MinWidth="0" Height="28" Padding="6,0"
+                                Background="Transparent" BorderThickness="0" FontSize="12"
+                                ToolTipService.ToolTip="작업 환경 저장·복원 및 AI 작업" />
                     </StackPanel>
                 </Border>
                 <!--  EA18 is the "Shield" glyph  -->

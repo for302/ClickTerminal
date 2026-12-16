@@ -898,7 +898,7 @@ namespace winrt::TerminalApp::implementation
     // - pane: The pane to add.
     // Return Value:
     // - <none>
-    void Tab::AttachPane(std::shared_ptr<Pane> pane)
+    void Tab::AttachPane(std::shared_ptr<Pane> pane, SplitDirection direction)
     {
         ASSERT_UI_THREAD();
 
@@ -921,8 +921,8 @@ namespace winrt::TerminalApp::implementation
         // pass the old id to the new child
         const auto previousId = _activePane->Id();
 
-        // Add the new pane as an automatic split on the active pane.
-        auto first = _activePane->AttachPane(pane, SplitDirection::Automatic);
+        // Automatic for native tab moves, directional for edge drops.
+        auto first = _activePane->AttachPane(pane, direction);
 
         // This will be true if the original _activePane is a leaf pane.
         // If it is a parent pane then we don't want to set an ID on it.

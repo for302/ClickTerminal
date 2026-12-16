@@ -22,6 +22,37 @@ namespace ClickTerminal::PaneGeometry
         return p.X >= r.X && p.Y >= r.Y && p.X < r.X + r.Width && p.Y < r.Y + r.Height;
     }
 
+    enum class Zone { Center, Left, Right, Top, Bottom };
+
+    // Pick the nearest edge by relative distance, including on tall/narrow panes.
+    template<typename Point, typename Rect>
+    Zone DropZone(Point p, Rect r)
+    {
+        const auto x = (p.X - r.X) / r.Width;
+        const auto y = (p.Y - r.Y) / r.Height;
+        const auto dx = x < .5f ? x : 1.f - x;
+        const auto dy = y < .5f ? y : 1.f - y;
+        if (dx >= .22f && dy >= .22f) return Zone::Center;
+        if (dx <= dy) return x < .5f ? Zone::Left : Zone::Right;
+        return y < .5f ? Zone::Top : Zone::Bottom;
+    }
+
+    template<typename Rect>
+    Rect DropBounds(Rect r, Zone zone)
+    {
+        if (zone == Zone::Left || zone == Zone::Right)
+        {
+            r.Width *= .5f;
+            if (zone == Zone::Right) r.X += r.Width;
+        }
+        if (zone == Zone::Top || zone == Zone::Bottom)
+        {
+            r.Height *= .5f;
+            if (zone == Zone::Bottom) r.Y += r.Height;
+        }
+        return r;
+    }
+
     inline double PreviewOffset(double pointer, double size, double limit)
     {
         // Stay on the other side of the pointer when close to an edge.

@@ -33,7 +33,9 @@ namespace winrt::TerminalApp::implementation
 
         std::shared_ptr<Pane> DetachRoot();
         std::shared_ptr<Pane> DetachPane();
-        void AttachPane(std::shared_ptr<Pane> pane);
+        void AttachPane(std::shared_ptr<Pane> pane,
+                        winrt::Microsoft::Terminal::Settings::Model::SplitDirection direction = winrt::Microsoft::Terminal::Settings::Model::SplitDirection::Automatic);
+        void CTuxActivatePane(const std::shared_ptr<Pane>& pane) { _UpdateActivePane(pane); }
 
         void AttachColorPicker(winrt::TerminalApp::ColorPickupFlyout& colorPicker);
 

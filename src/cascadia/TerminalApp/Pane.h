@@ -135,6 +135,8 @@ public:
     std::shared_ptr<Pane> DetachPane(std::shared_ptr<Pane> pane);
 
     int GetLeafPaneCount() const noexcept;
+    SplitState CTuxSplit() const noexcept { return _splitState; }
+    float CTuxRatio() const noexcept { return _desiredSplitPosition; }
 
     void Maximize(std::shared_ptr<Pane> zoomedPane);
     void Restore(std::shared_ptr<Pane> zoomedPane);

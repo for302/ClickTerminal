@@ -28,6 +28,19 @@ int main()
     assert(PreviewOffset(20, 200, 800) == 34);
     assert(PreviewOffset(799, 200, 800) == 585);
     assert(PreviewOffset(20, 200, 100) == 0);
+    for (int i = 0; i < 6; ++i)
+    {
+        const Rect r{ 400.f * (i % 3), 260.f * (i / 3), 400, 260 };
+        assert(DropZone(Point{r.X + 200, r.Y + 130}, r) == Zone::Center);
+        assert(DropZone(Point{r.X + 12, r.Y + 130}, r) == Zone::Left);
+        assert(DropZone(Point{r.X + 395, r.Y + 130}, r) == Zone::Right);
+        assert(DropZone(Point{r.X + 200, r.Y + 5}, r) == Zone::Top);
+        assert(DropZone(Point{r.X + 200, r.Y + 255}, r) == Zone::Bottom);
+        assert(DropBounds(r, Zone::Right).X == r.X + 200);
+        assert(DropBounds(r, Zone::Bottom).Y == r.Y + 130);
+        assert(DropBounds(r, Zone::Top).Height == 130);
+        assert(DropBounds(r, Zone::Left).Width == 200);
+    }
     for (int n : {2,3})
     {
         for (int i = 0; i < n*n; ++i)

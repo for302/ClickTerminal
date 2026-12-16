@@ -20,6 +20,9 @@
 #include "CTuxAgentMonitor.h"
 #include "CTuxSessionNames.h"
 #include "CTuxPaneInteraction.h"
+#include "TabRowControl.h"
+#include "CTuxWorkspace.h"
+#include "CTuxActions.h"
 #include "CTuxDrop.h"
 #include <TerminalCore/ControlKeyStates.hpp>
 
@@ -320,6 +323,7 @@ namespace winrt::TerminalApp::implementation
         if (views == _ctuxViews && !readEvents && !_ctuxViews.empty()) return;
         for (const auto& s : _ctuxSessions) _CTuxUpdateBadge(s);
         if (views == _ctuxViews) return;
+        _CTuxNotifyChanges(views);
         _ctuxViews = std::move(views);
         winrt::get_self<implementation::ProjectSidebar>(Sidebar())->UpdateSessions(_ctuxViews);
     }
@@ -425,6 +429,17 @@ namespace winrt::TerminalApp::implementation
                 const double scale = std::min({ 1.0, 340.0 / w, 84.0 / h });
                 _ctuxPreviewWidth = std::min(Root().ActualWidth(), w * scale + 6);
                 _ctuxPreviewHeight = std::max(34.0, h * scale + 6);
+                CTuxPaneThumbnail().Visibility(source ? Visibility::Visible : Visibility::Collapsed);
+                if (source)
+                {
+                    _ctuxPreviewHeight += 72;
+                    auto title = source.Title();
+                    for (const auto& session : _ctuxSessions)
+                        if (auto pane = session.pane.lock(); pane && session.aiRunning && !session.sessionName.empty() &&
+                            pane->GetTerminalControl() == source)
+                            title = hstring{ session.sessionName };
+                    CTuxPaneDragTitle().Text(title);
+                }
                 preview.Width(_ctuxPreviewWidth);
                 preview.Height(_ctuxPreviewHeight);
                 preview.BorderBrush(SolidColorBrush{ CTuxParseHex(source ? L"#82BFFF" : L"#57D9B3") });
@@ -442,7 +457,27 @@ namespace winrt::TerminalApp::implementation
         if (!tab || !tab->GetRootPane() || (!source && projectId.empty())) return;
         const auto canvas = TabContent();
         const auto pos = Root().TransformToVisual(canvas).TransformPoint(pointer);
-        if (pos.X < 0 || pos.Y < 0 || pos.X >= canvas.ActualWidth() || pos.Y >= canvas.ActualHeight()) return;
+        if (pos.X < 0 || pos.Y < 0 || pos.X >= canvas.ActualWidth() || pos.Y >= canvas.ActualHeight())
+        {
+            // The tab strip can be reparented into the title bar.
+            if (!source || !source.Connection() || tab->IsZoomed()) return;
+            for (const auto& other : _tabs)
+            {
+                if (other == _GetFocusedTab()) continue;
+                const auto dest = _GetTabImpl(other);
+                if (!dest || dest->IsZoomed()) continue;
+                const auto item = other.TabViewItem();
+                if (!item.XamlRoot() || item.XamlRoot() != Root().XamlRoot()) continue;
+                const auto local = Root().TransformToVisual(item).TransformPoint(pointer);
+                if (local.X < 0 || local.Y < 0 || local.X >= item.ActualWidth() || local.Y >= item.ActualHeight()) continue;
+                if (drop)
+                    _CTuxMoveSession(std::wstring{ winrt::to_hstring(source.Connection().SessionId()) }, other, nullptr, SplitDirection::Automatic);
+                else
+                    CTuxPaneDragTitle().Text(hstring{ L"탭으로 이동 · " + std::wstring{ dest->GetTabText().empty() ? dest->Title() : dest->GetTabText() } });
+                return;
+            }
+            return;
+        }
         std::shared_ptr<Pane> from, target;
         Windows::Foundation::Rect bounds{};
         tab->GetRootPane()->WalkTree([&](const auto& leaf) {
@@ -472,6 +507,30 @@ namespace winrt::TerminalApp::implementation
         if (source)
         {
             if (!from || from == target || tab->IsZoomed()) return;
+            using namespace ClickTerminal::PaneGeometry;
+            const auto zone = DropZone(pos, bounds);
+            if (zone != Zone::Center)
+            {
+                SplitDirection direction{};
+                const wchar_t* label = L"";
+                switch (zone)
+                {
+                case Zone::Left: direction = SplitDirection::Left; label = L"왼쪽에 배치"; break;
+                case Zone::Right: direction = SplitDirection::Right; label = L"오른쪽에 배치"; break;
+                case Zone::Top: direction = SplitDirection::Up; label = L"위에 배치"; break;
+                case Zone::Bottom: direction = SplitDirection::Down; label = L"아래에 배치"; break;
+                default: return;
+                }
+                const auto area = Windows::Foundation::Size{ bounds.Width, bounds.Height };
+                const auto fit = target->PreCalculateCanSplit(target, direction, .5f, area);
+                bounds = DropBounds(bounds, zone);
+                if (!fit || !fit->has_value() || bounds.Height < 130 || bounds.Width < 120)
+                    return show(L"#ED9828", L"분할 공간 부족 · 중앙에서 교환");
+                show(L"#63ABFF", label);
+                if (drop && source.Connection())
+                    _CTuxMoveSession(std::wstring{ winrt::to_hstring(source.Connection().SessionId()) }, _GetFocusedTab(), target->GetTerminalControl(), direction);
+                return;
+            }
             show(L"#63ABFF", L"두 터미널 위치 교환");
             if (drop && tab->CTuxSwapPanes(from, target))
             {
@@ -533,7 +592,7 @@ namespace winrt::TerminalApp::implementation
         });
         timer.Start();
     }
-    catch (...) { _CTuxHidePreview(); }
+    catch (...) { _CTuxHidePreview(); CTuxLog(L"[CTux] drag update failed"); }
 
     bool TerminalPage::_CTuxBindDrop(const winrt::guid& id, DWORD pid, const ClickTerminal::Project& project, const std::wstring& command)
     {
@@ -579,6 +638,18 @@ namespace winrt::TerminalApp::implementation
         auto sidebar = winrt::get_self<implementation::ProjectSidebar>(Sidebar());
         sidebar->DragProject = [weak = get_weak()](const auto& id, const auto& card, const auto& e, auto action) {
             if (auto page = weak.get()) page->_CTuxDrag(id, nullptr, card, e, action);
+        };
+        winrt::get_self<implementation::TabRowControl>(_tabRow)->CTuxWorkspaceButton().Click([weak = get_weak()](const auto& sender, auto&&) {
+            if (auto page = weak.get()) page->_CTuxWorkspaceMenu(sender.template as<FrameworkElement>());
+        });
+        sidebar->RenameSession = [weak = get_weak()](std::wstring id, std::wstring name) {
+            if (auto page = weak.get()) page->_CTuxRenameSession(id, name);
+        };
+        sidebar->CloseSession = [weak = get_weak()](std::wstring id) {
+            if (auto page = weak.get()) page->_CTuxCloseSession(std::move(id));
+        };
+        sidebar->MoveSessionToNewTab = [weak = get_weak()](std::wstring id) {
+            if (auto page = weak.get()) page->_CTuxMoveSession(id, nullptr, nullptr, SplitDirection::Automatic);
         };
         sidebar->FocusSession = [weak = get_weak()](std::wstring id) {
             if (auto page = weak.get()) page->_CTuxFocusSession(id);
@@ -1656,7 +1727,8 @@ namespace winrt::TerminalApp::implementation
                 WUX::Controls::ToolTipService::SetToolTip(nameBlock, winrt::box_value(hstring{ proj->FolderPath }));
             nameRow.Background(SolidColorBrush{ Windows::UI::Color{ 0, 0, 0, 0 } });
             auto sourceControl = winrt::make_weak(slotPane->GetTerminalControl());
-            CTuxPaneInteraction::Attach(nameRow, [weak = get_weak(), sourceControl, header = winrt::make_weak(card)](const auto& e, auto action) {
+            const auto headerHost = contentImpl->CTuxHeaderHost();
+            CTuxPaneInteraction::Attach(nameRow, [weak = get_weak(), sourceControl, header = winrt::make_weak(headerHost)](const auto& e, auto action) {
                 if (auto self = weak.get()) self->_CTuxDrag({}, sourceControl.get(), header.get(), e, action);
             });
 
@@ -1700,58 +1772,13 @@ namespace winrt::TerminalApp::implementation
             grip.HorizontalContentAlignment(HorizontalAlignment::Stretch);
             grip.VerticalContentAlignment(VerticalAlignment::Stretch);
             grip.Content(surface);
-            WUX::Controls::ToolTipService::SetToolTip(grip, winrt::box_value(L"끌어서 위치 교환 · 클릭해서 대상 선택"));
-            // The Button owns capture and Click. Track the mouse independently of
-            // routed move/release events, which may be consumed by terminal content.
-            struct GripState { bool tracking{}, moved{}; };
-            auto gesture = std::make_shared<GripState>();
-            surface.PointerPressed(
-                [weak = get_weak(), sourceControl, header = winrt::make_weak(card), gesture](const auto&, const CTuxPaneInteraction::Args& e) {
-                    const auto page = weak.get();
-                    if (!page || gesture->tracking) return;
-                    const auto point = e.GetCurrentPoint(page->Root());
-                    POINT initial{};
-                    if (!point.Properties().IsLeftButtonPressed() || !::GetCursorPos(&initial)) return;
-                    gesture->tracking = true;
-                    gesture->moved = false;
-                    const auto scale = static_cast<float>(page->Root().XamlRoot().RasterizationScale());
-                    const auto window = ::GetForegroundWindow();
-                    WUX::DispatcherTimer timer;
-                    timer.Interval(std::chrono::milliseconds(16));
-                    auto token = std::make_shared<winrt::event_token>();
-                    *token = timer.Tick([weak, sourceControl, header, gesture, initial, start = point.Position(), scale, window, timer, token](auto&&, auto&&) {
-                        using Action = CTuxPaneInteraction::Action;
-                        const auto self = weak.get();
-                        const auto control = sourceControl.get();
-                        const auto cardElement = header.get();
-                        POINT now{};
-                        const bool cancel = !self || !control || !cardElement || !cardElement.XamlRoot() ||
-                            ::GetForegroundWindow() != window || (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) || !::GetCursorPos(&now);
-                        const bool released = !(::GetAsyncKeyState(VK_LBUTTON) & 0x8000);
-                        if (cancel || released)
-                        {
-                            timer.Stop();
-                            timer.Tick(*token);
-                            gesture->tracking = false;
-                        }
-                        if (cancel)
-                        {
-                            if (self) self->_CTuxHidePreview();
-                            return;
-                        }
-                        const auto pos = ClickTerminal::PaneGeometry::PointerPosition(start, initial, now, scale);
-                        if (!gesture->moved && !ClickTerminal::PaneGeometry::Dragged(start, pos)) return;
-                        gesture->moved = true;
-                        self->_CTuxDragAt({}, control, cardElement, pos, released ? Action::Drop : Action::Hover);
-                    });
-                    timer.Start();
-                });
-            grip.Click([weak = get_weak(), sourceControl, gesture, anchor = winrt::make_weak(grip)](auto&&, auto&&) {
+            WUX::Controls::ToolTipService::SetToolTip(grip, winrt::box_value(L"중앙에서 교환 · 가장자리에서 분할 · 탭으로 이동"));
+            auto openMenu = [weak = get_weak(), sourceControl, header = winrt::make_weak(headerHost)]() {
                 const auto page = weak.get();
-                if (!page || (gesture->tracking && gesture->moved)) return;
+                if (!page) return;
                 const auto tab = page->_GetFocusedTabImpl();
                 const auto source = sourceControl.get();
-                const auto button = anchor.get();
+                const auto button = header.get();
                 if (!tab || !tab->GetRootPane() || !source || !button) return;
                 WUX::Controls::MenuFlyout menu;
                 int position = 0;
@@ -1766,6 +1793,9 @@ namespace winrt::TerminalApp::implementation
                         std::wstring title{ ctrl.Title() };
                         for (const auto& session : page->_ctuxSessions)
                             if (session.pane.lock() == leaf && session.aiRunning && !session.sessionName.empty()) title = session.sessionName;
+                        if (const auto overlay = page->_CTuxFindOverlay(page->_GetFocusedTab()))
+                            for (size_t i = 0; i < overlay->nicknames.size() && i < overlay->slotPanes.size(); ++i)
+                                if (overlay->slotPanes[i].lock() == leaf && !overlay->nicknames[i].empty()) title = overlay->nicknames[i];
                         item.Text(hstring{ std::to_wstring(position) + L"  " + title });
                         item.Click([weak, sourceControl, dest = winrt::make_weak(ctrl)](auto&&, auto&&) {
                             const auto self = weak.get();
@@ -1786,6 +1816,26 @@ namespace winrt::TerminalApp::implementation
                         menu.Items().Append(item);
                     });
                 }
+                if (!tab->IsZoomed() && source.Connection())
+                {
+                    const auto key = std::wstring{ winrt::to_hstring(source.Connection().SessionId()) };
+                    const auto addMove = [&](const hstring& title, winrt::TerminalApp::Tab destination) {
+                        WUX::Controls::MenuFlyoutItem item;
+                        item.Text(title);
+                        item.Click([weak, key, destination](auto&&, auto&&) {
+                            if (auto self = weak.get()) self->_CTuxMoveSession(key, destination, nullptr, SplitDirection::Automatic);
+                        });
+                        menu.Items().Append(item);
+                    };
+                    if (tab->GetLeafPaneCount() > 1)
+                    {
+                        menu.Items().Append(MenuFlyoutSeparator{});
+                        addMove(L"새 탭으로 이동", nullptr);
+                    }
+                    for (const auto& dest : page->_tabs)
+                        if (const auto impl = page->_GetTabImpl(dest); impl && dest != page->_GetFocusedTab() && !impl->IsZoomed())
+                            addMove(hstring{ L"탭으로 이동 · " + std::wstring{ impl->GetTabText().empty() ? impl->Title() : impl->GetTabText() } }, dest);
+                }
                 if (!menu.Items().Size())
                 {
                     WUX::Controls::MenuFlyoutItem info;
@@ -1794,6 +1844,20 @@ namespace winrt::TerminalApp::implementation
                     menu.Items().Append(info);
                 }
                 menu.ShowAt(button);
+            };
+            grip.Click([openMenu](auto&&, auto&&) { openMenu(); });
+            // Capture before the Button consumes the press. Use routed XAML
+            // coordinates throughout, including when crossing other panes.
+            CTuxPaneInteraction::Attach(surface, [weak = get_weak(), sourceControl, header = winrt::make_weak(headerHost), openMenu](const auto& e, auto action) {
+                using Action = CTuxPaneInteraction::Action;
+                if (action == Action::Click) { openMenu(); return; }
+                const auto page = weak.get();
+                if (!page) return;
+                const auto cardElement = header.get();
+                const auto control = sourceControl.get();
+                if (action == Action::Cancel || !cardElement || !control) { page->_CTuxHidePreview(); return; }
+                const auto point = e.GetCurrentPoint(page->Root()).Position();
+                page->_CTuxDragAt({}, control, cardElement, point, action);
             });
             outerGrid.Children().Append(grip);
 
@@ -1812,7 +1876,7 @@ namespace winrt::TerminalApp::implementation
                 }
             });
             auto tip = proj ? proj->FolderPath + L"\n" : std::wstring{};
-            tip += L"제목을 다른 페인으로 끌어 위치 교환 · 더블클릭으로 확대/복원";
+            tip += L"중앙에서 교환 · 가장자리에서 분할 · 더블클릭으로 확대/복원";
             WUX::Controls::ToolTipService::SetToolTip(nameBlock, winrt::box_value(hstring{ tip }));
             for (auto& session : _ctuxSessions)
             {
@@ -2439,4 +2503,9 @@ namespace winrt::TerminalApp::implementation
         if (R1 * C1 > 1)
             tabImpl->SetLayoutIcon();
     }
+
+#include "CTuxMoves.inl"
+#include "CTuxWorkspace.inl"
+#include "CTuxActions.inl"
+
 }

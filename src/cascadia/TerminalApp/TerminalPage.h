@@ -398,6 +398,19 @@ namespace winrt::TerminalApp::implementation
         std::vector<ClickTerminal::SessionView> _ctuxViews;
         void _CTuxRefreshSessions(bool readEvents = false);
         void _CTuxFocusSession(const std::wstring& id);
+        void _CTuxSaveWorkspace();
+        void _CTuxRestoreWorkspace();
+        void _CTuxToggleStartupRestore();
+        bool _CTuxStartupRestoreEnabled() const;
+        void _CTuxNotifyChanges(const std::vector<ClickTerminal::SessionView>& views);
+        safe_void_coroutine _CTuxSendToAgents();
+        bool _ctuxNotificationsEnabled{ true };
+        void _CTuxWorkspaceMenu(const Windows::UI::Xaml::FrameworkElement& button);
+        void _CTuxRenameSession(const std::wstring& id, const std::wstring& name);
+        safe_void_coroutine _CTuxCloseSession(std::wstring id);
+        void _CTuxMoveSession(const std::wstring& id, const winrt::TerminalApp::Tab& destination,
+                              const winrt::Microsoft::Terminal::Control::TermControl& target,
+                              Microsoft::Terminal::Settings::Model::SplitDirection direction);
         bool _CTuxCanStop(const CTuxPaneSession& session);
         void _CTuxUpdateBadge(const CTuxPaneSession& session);
 

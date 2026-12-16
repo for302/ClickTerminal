@@ -26,7 +26,7 @@ namespace winrt::TerminalApp::implementation
         RatioLabel().Text(totalTokens ? hstring{ std::to_wstring(pct) + L"%" } : hstring{ L"–" });
         Ring().Visibility(ratio > 0 ? Visibility::Visible : Visibility::Collapsed);
         Ring().Stroke(SolidColorBrush{ ratio >= 0.9 ? Color{ 255, 240, 85, 90 } :
-                                       ratio >= 0.7 ? Color{ 255, 235, 164, 43 } : Color{ 255, 43, 182, 163 } });
+                                       ratio >= 0.8 ? Color{ 255, 235, 164, 43 } : Color{ 255, 43, 182, 163 } });
         // Dash lengths are multiples of the stroke thickness on the 29px centerline.
         DoubleCollection dash;
         dash.Append(ratio * 29.0 * 3.141592653589793 / 3.0);

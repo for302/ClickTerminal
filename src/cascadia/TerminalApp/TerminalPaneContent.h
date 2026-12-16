@@ -30,6 +30,13 @@ namespace winrt::TerminalApp::implementation
 
         // ClickTerminal: per-pane title header. Lives on the content (not the Pane)
         // so it travels with the terminal when a split moves it to a new Pane.
+        // Keep the XAML peer alive through the content-owned host. A child
+        // Border held only by the visual tree may lose its WinRT weak reference.
+        winrt::Windows::UI::Xaml::Controls::Border CTuxHeaderHost()
+        {
+            _CTuxBuildRoot();
+            return _ctuxHeader;
+        }
         void CTuxSetHeader(const winrt::Windows::UI::Xaml::UIElement& header);
         winrt::Windows::Foundation::Size MinimumSize();
         void Focus(winrt::Windows::UI::Xaml::FocusState reason = winrt::Windows::UI::Xaml::FocusState::Programmatic);

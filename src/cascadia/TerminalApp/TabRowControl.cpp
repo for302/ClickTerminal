@@ -72,6 +72,7 @@ namespace winrt::TerminalApp::implementation
             Background(strip);
             CTuxHeaderBorder().Background(strip);
             CTuxHeaderText().Foreground(fg);
+            WorkspaceButton().Foreground(fg);
             SidebarToggleIcon().Foreground(fg);
 
             auto res = TabView().Resources();

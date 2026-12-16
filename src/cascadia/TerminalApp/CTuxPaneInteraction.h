@@ -31,6 +31,11 @@ namespace winrt::TerminalApp::implementation::CTuxPaneInteraction
         element.PointerMoved([g, handle](const auto& sender, const Args& e) {
             const auto src = sender.template as<Xaml::FrameworkElement>();
             if (!g->id || g->id != e.Pointer().PointerId()) return;
+            if (::GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+            {
+                src.ReleasePointerCapture(e.Pointer());
+                return;
+            }
             const auto point = e.GetCurrentPoint(src).Position();
             if (!g->moved && !ClickTerminal::PaneGeometry::Dragged(g->start, point)) return;
             g->moved = true;
@@ -44,7 +49,7 @@ namespace winrt::TerminalApp::implementation::CTuxPaneInteraction
             const auto src = sender.template as<Xaml::FrameworkElement>();
             const bool dragged = g->moved || ClickTerminal::PaneGeometry::Dragged(g->start, e.GetCurrentPoint(src).Position());
             src.ReleasePointerCapture(e.Pointer());
-            handle(e, dragged ? Action::Drop : Action::Click);
+            handle(e, (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) ? Action::Cancel : dragged ? Action::Drop : Action::Click);
         });
         auto cancel = [g, handle](const auto&, const Args& e) {
             if (!g->id || g->id != e.Pointer().PointerId()) return;
