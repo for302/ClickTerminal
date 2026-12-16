@@ -290,8 +290,6 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_CTuxRefreshSessions(bool readEvents)
     {
-        using Phase = ClickTerminal::AgentPhase;
-        using State = ClickTerminal::AgentState;
         std::vector<ClickTerminal::SessionView> views;
         for (auto& s : _ctuxSessions)
         {
@@ -302,30 +300,7 @@ namespace winrt::TerminalApp::implementation
             if (!ctrl || !ctrl.Connection() || ctrl.Connection().SessionId() != s.connectionId || ctrl.Connection().State() >= ConnectionState::Closing) continue;
             if (readEvents && _ctuxMonitor)
             {
-                const auto event = _ctuxMonitor->Read(s.connectionId);
-                if (event.revision > s.revision)
-                {
-                    s.revision = event.revision;
-                    s.toolId = event.tool;
-                    if (!s.aiRunning) s.launched = GetTickCount64();
-                    s.aiRunning = event.phase != Phase::Exited;
-                    if (!s.aiRunning) s.sawChild = false;
-                    switch (event.phase)
-                    {
-                    case Phase::Running: s.state = State::Working; break;
-                    case Phase::Attention: s.state = State::Waiting; break;
-                    case Phase::Idle: s.state = State::Done; break;
-                    case Phase::Exited: s.state = State::Shell; break;
-                    case Phase::Error: s.state = State::Error; break;
-                    default: s.state = State::Unknown; break;
-                    }
-                }
-                if (s.aiRunning && event.tool == s.toolId)
-                {
-                    s.used = event.used;
-                    s.total = event.total;
-                }
-                else if (!s.aiRunning) s.used = s.total = 0;
+                ClickTerminal::ApplyAgentSnapshot(s, _ctuxMonitor->Read(s.connectionId, s.agentStart));
             }
             std::wstring nickname;
             if (auto overlay = _CTuxFindOverlay(tab))
@@ -719,6 +694,7 @@ namespace winrt::TerminalApp::implementation
         if (!snap) return;
 
         std::unordered_map<DWORD, std::vector<DWORD>> children;
+        std::unordered_map<DWORD, std::wstring_view> candidates;
         for (const auto& [pid, ctrl] : shells)
             children.emplace(pid, std::vector<DWORD>{});
 
@@ -727,7 +703,14 @@ namespace winrt::TerminalApp::implementation
         for (auto ok = ::Process32FirstW(snap.get(), &entry); ok; ok = ::Process32NextW(snap.get(), &entry))
         {
             if (const auto it = children.find(entry.th32ParentProcessID); it != children.end())
+            {
                 it->second.push_back(entry.th32ProcessID);
+                const auto tool = ClickTerminal::AgentExecutable(entry.szExeFile);
+                // A node launcher is not an AI signal by itself. It must also
+                // publish session-matched usage or a lifecycle hook.
+                if (!tool.empty() || !_wcsicmp(entry.szExeFile, L"node.exe"))
+                    candidates.emplace(entry.th32ProcessID, tool);
+            }
         }
 
         for (const auto& [pid, ctrl] : shells)
@@ -736,7 +719,25 @@ namespace winrt::TerminalApp::implementation
             const auto cid = ctrl.Connection().SessionId();
             for (auto& session : _ctuxSessions)
             {
-                if (!session.aiRunning || session.connectionId != cid) continue;
+                if (session.connectionId != cid) continue;
+                DWORD agentPid{};
+                std::wstring_view tool;
+                for (const auto child : now)
+                {
+                    const auto candidate = candidates.find(child);
+                    if (candidate == candidates.end()) continue;
+                    if (!agentPid || (tool.empty() && !candidate->second.empty()))
+                    {
+                        agentPid = child;
+                        tool = candidate->second;
+                    }
+                }
+                if (agentPid != session.agentPid)
+                {
+                    const auto started = agentPid ? ClickTerminal::AgentStartTime(agentPid) : 0;
+                    if (ClickTerminal::ObserveAgent(session, agentPid, tool, started)) dirty = true;
+                }
+                if (!session.aiRunning) continue;
                 if (!now.empty()) session.sawChild = true;
                 else if (session.sawChild || GetTickCount64() - session.launched > 10000)
                 {
@@ -758,7 +759,7 @@ namespace winrt::TerminalApp::implementation
 
         // Drop shells that no longer exist (closed panes, restarted connections).
         _ctuxShellChildren = std::move(children);
-        if (dirty) _CTuxRefreshSessions();
+        if (dirty) _CTuxRefreshSessions(true);
     }
 
     // ClickTerminal: Open a terminal tab in the project's folder

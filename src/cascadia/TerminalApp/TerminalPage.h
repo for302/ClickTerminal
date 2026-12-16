@@ -371,6 +371,8 @@ namespace winrt::TerminalApp::implementation
             uint64_t revision{};
             uint64_t launched{};
             bool sawChild{};
+            DWORD agentPid{};
+            uint64_t agentStart{}; // FILETIME lower bound for snapshots from this CLI
             ClickTerminal::AgentState state{ ClickTerminal::AgentState::Shell };
             uint32_t used{}, total{};
             winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::TextBlock> badge;
