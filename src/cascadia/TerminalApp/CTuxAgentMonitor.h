@@ -20,6 +20,7 @@ namespace ClickTerminal
         uint32_t total{};
         std::wstring tool;
         uint64_t revision{};
+        std::string session;
     };
 
     // The native CLI can start long after a project drop (for example, after
@@ -56,6 +57,8 @@ namespace ClickTerminal
         s.agentStart = started;
         if (replaced)
         {
+            s.agentSession.clear();
+            s.sessionName.clear();
             s.aiRunning = false;
             s.state = AgentState::Shell;
             s.sawChild = false;
@@ -106,6 +109,11 @@ namespace ClickTerminal
             s.state = AgentState::Unknown;
             s.launched = GetTickCount64();
         }
+        if (!s.aiRunning || (event.tool == s.toolId && !event.session.empty() && event.session != s.agentSession))
+        {
+            s.agentSession = s.aiRunning ? event.session : std::string{};
+            s.sessionName.clear();
+        }
         if (s.aiRunning && event.tool == s.toolId && event.total)
         {
             s.used = event.used;
@@ -155,6 +163,7 @@ namespace ClickTerminal
                 else if (value["tool"] == "codex") data.tool = L"codex";
                 else if (value["tool"] == "gemini") data.tool = L"gemini";
                 if (value["revision"].isUInt64()) data.revision = value["revision"].asUInt64();
+                if (value["session"].isString()) data.session = value["session"].asString();
                 const auto& phase = value["phase"];
                 if (phase == "running") data.phase = AgentPhase::Running;
                 else if (phase == "attention") data.phase = AgentPhase::Attention;
@@ -173,6 +182,7 @@ namespace ClickTerminal
                         ctx["total"].isUInt() && ctx["total"].asUInt() && ctx["used"].isUInt() &&
                         (data.tool.empty() || ctx["session"] == value["session"]))
                     {
+                        data.session = ctx["session"].asString();
                         data.total = ctx["total"].asUInt();
                         data.used = ctx["used"].asUInt();
                         data.tool = L"claude";

@@ -18,6 +18,7 @@
 #include "TerminalPaneContent.h"
 #include "CTuxSettings.h"
 #include "CTuxAgentMonitor.h"
+#include "CTuxSessionNames.h"
 #include "CTuxPaneInteraction.h"
 #include "CTuxDrop.h"
 #include <TerminalCore/ControlKeyStates.hpp>
@@ -140,6 +141,8 @@ namespace winrt::TerminalApp::implementation
         {
             if (auto p = s.pane.lock(); p && p == pane)
             {
+                s.agentSession.clear();
+                s.sessionName.clear();
                 s.aiRunning = running;
                 s.launched = GetTickCount64();
                 s.sawChild = false;
@@ -312,7 +315,7 @@ namespace winrt::TerminalApp::implementation
             const auto tabImpl = _GetTabImpl(tab);
             const bool focused = tab == _GetFocusedTab() && tabImpl && tabImpl->GetActivePane() == pane;
             views.push_back({ std::wstring{ winrt::to_hstring(s.connectionId) }, s.projectId,
-                              s.aiRunning ? s.toolId : L"", std::move(nickname), s.state, s.aiRunning, s.used, s.total, focused, std::move(shell) });
+                              s.aiRunning ? s.toolId : L"", std::move(nickname), s.state, s.aiRunning, s.used, s.total, focused, std::move(shell), s.aiRunning ? s.sessionName : L"" });
         }
         if (views == _ctuxViews && !readEvents && !_ctuxViews.empty()) return;
         for (const auto& s : _ctuxSessions) _CTuxUpdateBadge(s);
@@ -399,6 +402,12 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_CTuxDrag(const std::wstring& projectId, const TermControl& source,
                                   const FrameworkElement& card, const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action)
+    {
+        _CTuxDragAt(projectId, source, card, e.GetCurrentPoint(Root()).Position(), action);
+    }
+
+    void TerminalPage::_CTuxDragAt(const std::wstring& projectId, const TermControl& source,
+                                   const FrameworkElement& card, Windows::Foundation::Point pointer, CTuxPaneInteraction::Action action)
     try
     {
         using Action = CTuxPaneInteraction::Action;
@@ -424,7 +433,6 @@ namespace winrt::TerminalApp::implementation
                 preview.Visibility(Visibility::Visible);
                 _CTuxCaptureCard(card, ++_ctuxPreviewGeneration);
             }
-            const auto pointer = e.GetCurrentPoint(Root()).Position();
             auto offset = CTuxDragOffset();
             offset.X(ClickTerminal::PaneGeometry::PreviewOffset(pointer.X, _ctuxPreviewWidth, Root().ActualWidth()));
             offset.Y(ClickTerminal::PaneGeometry::PreviewOffset(pointer.Y, _ctuxPreviewHeight, Root().ActualHeight()));
@@ -433,7 +441,7 @@ namespace winrt::TerminalApp::implementation
         const auto tab = _GetFocusedTabImpl();
         if (!tab || !tab->GetRootPane() || (!source && projectId.empty())) return;
         const auto canvas = TabContent();
-        const auto pos = e.GetCurrentPoint(canvas).Position();
+        const auto pos = Root().TransformToVisual(canvas).TransformPoint(pointer);
         if (pos.X < 0 || pos.Y < 0 || pos.X >= canvas.ActualWidth() || pos.Y >= canvas.ActualHeight()) return;
         std::shared_ptr<Pane> from, target;
         Windows::Foundation::Rect bounds{};
@@ -760,6 +768,46 @@ namespace winrt::TerminalApp::implementation
         // Drop shells that no longer exist (closed panes, restarted connections).
         _ctuxShellChildren = std::move(children);
         if (dirty) _CTuxRefreshSessions(true);
+        if (!_ctuxReadingNames) _CTuxReadNames();
+    }
+
+    safe_void_coroutine TerminalPage::_CTuxReadNames()
+    {
+        struct Request
+        {
+            winrt::guid connection;
+            DWORD pid;
+            uint64_t start;
+            std::wstring tool;
+            std::string session;
+            std::wstring name;
+        };
+        std::vector<Request> requests;
+        for (const auto& s : _ctuxSessions)
+            if (s.aiRunning && ((s.toolId == L"claude" && s.agentPid) || !s.agentSession.empty()))
+                requests.push_back({ s.connectionId, s.agentPid, s.agentStart, s.toolId, s.agentSession, {} });
+        if (requests.empty()) co_return;
+        auto weak = get_weak();
+        auto dispatcher = Dispatcher();
+        _ctuxReadingNames = true;
+        co_await winrt::resume_background();
+        for (auto& r : requests)
+            r.name = ClickTerminal::SessionNames::Lookup(r.tool, r.session, r.pid, r.start);
+        co_await winrt::resume_foreground(dispatcher);
+        if (auto self = weak.get())
+        {
+            self->_ctuxReadingNames = false;
+            bool changed = false;
+            for (const auto& r : requests)
+                for (auto& s : self->_ctuxSessions)
+                    if (s.aiRunning && s.connectionId == r.connection && s.agentPid == r.pid && s.agentStart == r.start &&
+                        s.toolId == r.tool && s.agentSession == r.session && s.sessionName != r.name)
+                    {
+                        s.sessionName = r.name;
+                        changed = true;
+                    }
+            if (changed) self->_CTuxRefreshSessions();
+        }
     }
 
     // ClickTerminal: Open a terminal tab in the project's folder
@@ -1613,11 +1661,15 @@ namespace winrt::TerminalApp::implementation
             });
 
             // Give the grip its own hit surface, independent of title text and badges.
-            WUX::Controls::Border grip;
+            WUX::Controls::Button grip;
+            grip.MinWidth(0);
+            grip.MinHeight(0);
+            grip.Padding({ 0, 0, 0, 0 });
+            grip.BorderThickness({ 0, 0, 0, 0 });
+            WUX::Automation::AutomationProperties::SetName(grip, L"터미널 위치 교환");
             grip.Width(26);
             grip.Height(34);
             grip.Margin({ 0, 0, 6, 0 });
-            grip.CornerRadius({ 5, 5, 5, 5 });
             grip.VerticalAlignment(VerticalAlignment::Center);
             const auto idle = SolidColorBrush{ Windows::UI::Color{ 24, 128, 150, 180 } };
             grip.Background(idle);
@@ -1642,19 +1694,61 @@ namespace winrt::TerminalApp::implementation
                 }
                 dots.Children().Append(pair);
             }
-            grip.Child(dots);
-            grip.PointerEntered([](const auto& sender, const auto&) {
-                sender.template as<WUX::Controls::Border>().Background(SolidColorBrush{ Windows::UI::Color{ 100, 70, 145, 240 } });
-            });
-            grip.PointerExited([idle](const auto& sender, const auto&) {
-                sender.template as<WUX::Controls::Border>().Background(idle);
-            });
+            WUX::Controls::Grid surface;
+            surface.Background(SolidColorBrush{ Windows::UI::Color{ 0, 0, 0, 0 } });
+            surface.Children().Append(dots);
+            grip.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            grip.VerticalContentAlignment(VerticalAlignment::Stretch);
+            grip.Content(surface);
             WUX::Controls::ToolTipService::SetToolTip(grip, winrt::box_value(L"끌어서 위치 교환 · 클릭해서 대상 선택"));
-            CTuxPaneInteraction::Attach(grip, [weak = get_weak(), sourceControl, header = winrt::make_weak(card), anchor = winrt::make_weak(grip)](const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action) {
+            // The Button owns capture and Click. Track the mouse independently of
+            // routed move/release events, which may be consumed by terminal content.
+            struct GripState { bool tracking{}, moved{}; };
+            auto gesture = std::make_shared<GripState>();
+            surface.PointerPressed(
+                [weak = get_weak(), sourceControl, header = winrt::make_weak(card), gesture](const auto&, const CTuxPaneInteraction::Args& e) {
+                    const auto page = weak.get();
+                    if (!page || gesture->tracking) return;
+                    const auto point = e.GetCurrentPoint(page->Root());
+                    POINT initial{};
+                    if (!point.Properties().IsLeftButtonPressed() || !::GetCursorPos(&initial)) return;
+                    gesture->tracking = true;
+                    gesture->moved = false;
+                    const auto scale = static_cast<float>(page->Root().XamlRoot().RasterizationScale());
+                    const auto window = ::GetForegroundWindow();
+                    WUX::DispatcherTimer timer;
+                    timer.Interval(std::chrono::milliseconds(16));
+                    auto token = std::make_shared<winrt::event_token>();
+                    *token = timer.Tick([weak, sourceControl, header, gesture, initial, start = point.Position(), scale, window, timer, token](auto&&, auto&&) {
+                        using Action = CTuxPaneInteraction::Action;
+                        const auto self = weak.get();
+                        const auto control = sourceControl.get();
+                        const auto cardElement = header.get();
+                        POINT now{};
+                        const bool cancel = !self || !control || !cardElement || !cardElement.XamlRoot() ||
+                            ::GetForegroundWindow() != window || (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) || !::GetCursorPos(&now);
+                        const bool released = !(::GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+                        if (cancel || released)
+                        {
+                            timer.Stop();
+                            timer.Tick(*token);
+                            gesture->tracking = false;
+                        }
+                        if (cancel)
+                        {
+                            if (self) self->_CTuxHidePreview();
+                            return;
+                        }
+                        const auto pos = ClickTerminal::PaneGeometry::PointerPosition(start, initial, now, scale);
+                        if (!gesture->moved && !ClickTerminal::PaneGeometry::Dragged(start, pos)) return;
+                        gesture->moved = true;
+                        self->_CTuxDragAt({}, control, cardElement, pos, released ? Action::Drop : Action::Hover);
+                    });
+                    timer.Start();
+                });
+            grip.Click([weak = get_weak(), sourceControl, gesture, anchor = winrt::make_weak(grip)](auto&&, auto&&) {
                 const auto page = weak.get();
-                if (!page) return;
-                page->_CTuxDrag({}, sourceControl.get(), header.get(), e, action);
-                if (action != CTuxPaneInteraction::Action::Click) return;
+                if (!page || (gesture->tracking && gesture->moved)) return;
                 const auto tab = page->_GetFocusedTabImpl();
                 const auto source = sourceControl.get();
                 const auto button = anchor.get();
@@ -1669,7 +1763,10 @@ namespace winrt::TerminalApp::implementation
                         ++position;
                         if (ctrl == source) return;
                         WUX::Controls::MenuFlyoutItem item;
-                        item.Text(hstring{ std::to_wstring(position) + L"  " + std::wstring{ ctrl.Title() } });
+                        std::wstring title{ ctrl.Title() };
+                        for (const auto& session : page->_ctuxSessions)
+                            if (session.pane.lock() == leaf && session.aiRunning && !session.sessionName.empty()) title = session.sessionName;
+                        item.Text(hstring{ std::to_wstring(position) + L"  " + title });
                         item.Click([weak, sourceControl, dest = winrt::make_weak(ctrl)](auto&&, auto&&) {
                             const auto self = weak.get();
                             const auto src = sourceControl.get();

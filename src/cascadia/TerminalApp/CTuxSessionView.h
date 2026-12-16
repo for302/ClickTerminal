@@ -14,7 +14,7 @@ namespace ClickTerminal
         bool aiRunning{};
         uint32_t used{}, total{};
         bool focused{};
-        std::wstring shell;
+        std::wstring shell, sessionName;
         bool operator==(const SessionView&) const = default;
     };
 }

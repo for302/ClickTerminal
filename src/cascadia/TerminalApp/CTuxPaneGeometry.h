@@ -10,6 +10,12 @@ namespace ClickTerminal::PaneGeometry
         return std::abs(end.X - start.X) >= 5 || std::abs(end.Y - start.Y) >= 5;
     }
 
+    template<typename Point, typename Pixel>
+    Point PointerPosition(Point start, Pixel initial, Pixel current, float scale)
+    {
+        return { start.X + (current.x - initial.x) / scale, start.Y + (current.y - initial.y) / scale };
+    }
+
     template<typename Point, typename Rect>
     bool Contains(Point p, Rect r)
     {

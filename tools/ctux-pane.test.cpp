@@ -15,6 +15,13 @@ int main()
     struct Point { float X, Y; };
     struct Rect { float X, Y, Width, Height; };
     struct Slot { int Row, Col, connection; };
+    for (float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
+    {
+        POINT begin{ -1200, 500 };
+        POINT end{ begin.x + static_cast<LONG>(400 * scale), begin.y - static_cast<LONG>(200 * scale) };
+        auto pos = PointerPosition(Point{ 20, 250 }, begin, end, scale);
+        assert(pos.X == 420 && pos.Y == 50);
+    }
     assert(!Dragged(Point{1,1}, Point{5,5}));
     assert(Dragged(Point{10,10}, Point{5,10}));
     assert(Dragged(Point{0,0}, Point{0,5}));

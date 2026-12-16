@@ -6,13 +6,16 @@
 #include <iostream>
 #include "../src/cascadia/TerminalApp/CTuxAgentMonitor.h"
 
+#include "../src/cascadia/TerminalApp/CTuxSessionNames.h"
+
 using namespace ClickTerminal;
 struct Session
 {
     DWORD agentPid{};
     uint64_t agentStart{}, launched{}, revision{};
     bool aiRunning{}, sawChild{};
-    std::wstring toolId;
+    std::wstring toolId, sessionName;
+    std::string agentSession;
     AgentState state{ AgentState::Shell };
     uint32_t used{}, total{};
 };
@@ -49,6 +52,39 @@ int main(int argc, char** argv)
     if (!fs::create_directory(profile)) return 1;
     const auto cleanup = wil::scope_exit([&] { fs::remove_all(profile); });
     if (!SetEnvironmentVariableW(L"USERPROFILE", profile.c_str())) return 1;
+    SetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", nullptr);
+    SetEnvironmentVariableW(L"CODEX_HOME", nullptr);
+    SetEnvironmentVariableW(L"GEMINI_CLI_HOME", nullptr);
+    fs::create_directories(profile / ".claude/sessions");
+    const auto claude = profile / ".claude/sessions/42.json";
+    std::ofstream(claude) << R"({"pid":42,"procStart":"123","sessionId":"a","name":"테스트"})";
+    assert(SessionNames::Lookup(L"claude", "", 42, 123) == L"테스트");
+    assert(SessionNames::Lookup(L"claude", "", 42, 456).empty());
+    assert(SessionNames::Lookup(L"claude", "b", 42, 123).empty());
+    std::ofstream(claude) << R"({"pid":42,"sessionId":"a","name":"renamed"})";
+    assert(SessionNames::Lookup(L"claude", "a", 42, 123) == L"renamed");
+    fs::create_directories(profile / ".codex");
+    const auto index = profile / ".codex/session_index.jsonl";
+    std::ofstream(index) << R"({"id":"a","thread_name":"first"}
+{"id":"b","thread_name":"second"}
+{"id":"a","thread_name":"수정"}
+{"partial":)";
+    assert(SessionNames::Lookup(L"codex", "a", 0, 0) == L"수정");
+    assert(SessionNames::Lookup(L"codex", "b", 0, 0) == L"second");
+    assert(SessionNames::Lookup(L"codex", "c", 0, 0).empty());
+    const auto chats = profile / ".gemini/tmp/demo/chats";
+    fs::create_directories(chats);
+    const auto gem = chats / "session-date-abc12345.jsonl";
+    std::ofstream(gem) << R"({"sessionId":"abc12345-1111","summary":"old"}
+{"$set":{"summary":"설계"}})";
+    assert(SessionNames::Lookup(L"gemini", "abc12345-1111", 0, 0) == L"설계");
+    assert(SessionNames::Lookup(L"gemini", "abc12345-2222", 0, 0).empty());
+    std::ofstream(gem, std::ios::app) << "\n" << std::string(70000, 'x') << "\n" << R"({"$set":{"summary":"new"}})";
+    assert(SessionNames::Lookup(L"gemini", "abc12345-1111", 0, 0) == L"new");
+    std::ofstream(gem, std::ios::app) << "\n" << R"({"$set":{"sessionId":"bbbb2222-1111","title":"resumed"}})";
+    assert(SessionNames::Lookup(L"gemini", "abc12345-1111", 0, 0).empty());
+    assert(SessionNames::Lookup(L"gemini", "bbbb2222-1111", 0, 0) == L"resumed");
+    std::cout << "PASS: Claude PID and rename, Codex index, Gemini metadata, isolation\n";
     CTuxAgentMonitor monitor;
     if (!monitor.Start([] {})) return 1;
     const auto dir = profile / L"AppData\\Local\\ClickTerminal\\agents";
@@ -64,6 +100,8 @@ int main(int argc, char** argv)
     assert(s.aiRunning && s.toolId == L"claude" && !s.total);
     std::ofstream(ctx) << R"({"session":"a","used":35000,"total":100000})";
     ApplyAgentSnapshot(s, monitor.Read(id, started));
+    assert(s.agentSession == "a");
+    s.sessionName = L"old";
     assert(s.aiRunning && s.used == 35000 && s.total == 100000);
     const winrt::guid other{ L"018aaa02-abcd-4000-9000-0123456789ab" };
     assert(monitor.Read(other).total == 0);
@@ -73,6 +111,7 @@ int main(int argc, char** argv)
     ApplyAgentSnapshot(wrapper, monitor.Read(id, started));
     assert(wrapper.aiRunning && wrapper.toolId == L"claude" && wrapper.used == 35000);
     ObserveAgent(s, 0, {}, 0);
+    assert(s.agentSession.empty() && s.sessionName.empty());
     ApplyAgentSnapshot(s, monitor.Read(id));
     assert(!s.aiRunning && !s.total && s.state == AgentState::Shell);
     ObserveAgent(s, 43, L"claude", UINT64_MAX);

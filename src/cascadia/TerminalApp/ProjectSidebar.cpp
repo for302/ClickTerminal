@@ -44,6 +44,7 @@ namespace
     std::wstring PaneLabel(const View& s, size_t index)
     {
         auto text = std::to_wstring(index + 1) + L" · " + (s.tool.empty() ? s.shell : s.tool);
+        if (!s.sessionName.empty()) text += L" · " + s.sessionName;
         if (!s.nickname.empty()) text += L" " + s.nickname;
         text += L"  ";
         text += StateLabel(s.state);
@@ -460,9 +461,11 @@ namespace winrt::TerminalApp::implementation
                 if (name == L"claude") name = L"Claude Code";
                 if (name == L"codex") name = L"Codex";
                 if (name == L"gemini") name = L"Gemini";
-                if (!item.nickname.empty()) name += L" · " + item.nickname;
+                const bool named = !item.sessionName.empty();
+                if (named) name = item.sessionName;
+                else if (!item.nickname.empty()) name += L" · " + item.nickname;
                 label.Text(hstring{ std::wstring(1, StateLabel(item.state)[0]) + L"  " + name +
-                    (items.size() > 1 ? L"  #" + std::to_wstring(i + 1) : L"") });
+                    (!named && items.size() > 1 ? L"  #" + std::to_wstring(i + 1) : L"") });
                 auto tip = PaneLabel(item, i);
                 if (auto ring = _rings.find(item.id); ring != _rings.end())
                 {

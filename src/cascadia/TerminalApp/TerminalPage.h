@@ -362,6 +362,8 @@ namespace winrt::TerminalApp::implementation
         struct CTuxPaneSession
         {
             std::wstring projectId;
+            std::wstring sessionName;
+            std::string agentSession;
             std::wstring toolId;                 // L"" = plain terminal
             bool aiRunning{ false };             // true → send /exit before closing
             bool openedFromSidebar{ false };     // reuse candidate for the AI button
@@ -420,6 +422,10 @@ namespace winrt::TerminalApp::implementation
                        const Windows::UI::Xaml::FrameworkElement& card, const CTuxPaneInteraction::Args& e, CTuxPaneInteraction::Action action);
         safe_void_coroutine _CTuxCaptureCard(Windows::UI::Xaml::FrameworkElement card, uint64_t generation);
         void _CTuxHidePreview();
+        void _CTuxDragAt(const std::wstring& projectId, const winrt::Microsoft::Terminal::Control::TermControl& source,
+                         const Windows::UI::Xaml::FrameworkElement& card, Windows::Foundation::Point pointer, CTuxPaneInteraction::Action action);
+        safe_void_coroutine _CTuxReadNames();
+        bool _ctuxReadingNames{};
         uint64_t _ctuxPreviewGeneration{};
         double _ctuxPreviewWidth{}, _ctuxPreviewHeight{};
         bool _CTuxBindDrop(const winrt::guid& id, DWORD pid, const ClickTerminal::Project& project, const std::wstring& command);
