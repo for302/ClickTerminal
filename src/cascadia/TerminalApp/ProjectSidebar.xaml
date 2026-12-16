@@ -13,56 +13,37 @@
 
     <Grid Background="#252535">
         <Grid.RowDefinitions>
-            <RowDefinition Height="36" />
+            <RowDefinition Height="40" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="40" />
         </Grid.RowDefinitions>
 
-        <!-- PROJECTS header -->
-        <Grid x:Name="SidebarHeaderPanel"
-              Grid.Row="0"
-              Background="#1A1A2A"
-              Padding="12,0,8,0">
-            <TextBlock x:Name="ProjectsLabel"
-                       FontSize="11"
-                       FontWeight="SemiBold"
-                       Text="PROJECTS"
-                       VerticalAlignment="Center" />
-            <StackPanel HorizontalAlignment="Right"
-                        Orientation="Horizontal"
-                        Spacing="2"
-                        VerticalAlignment="Center">
-                <Button x:Name="FindButton" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="프로젝트 및 페인 찾기">
+        <Grid x:Name="SidebarHeaderPanel" Background="#1A1A2A" Padding="6,0">
+            <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                <Button x:Name="AddProjectButton" Width="78" Height="28" Padding="0" FontSize="12" Content="+ 프로젝트" Click="_AddProjectClicked" ToolTipService.ToolTip="새 프로젝트 추가" />
+                <Button x:Name="AddLayoutButton" Width="78" Height="28" Padding="0" FontSize="12" Content="+ 레이아웃" ToolTipService.ToolTip="레이아웃 추가" />
+                <Button x:Name="FindButton" Width="27" Height="28" Padding="0" ToolTipService.ToolTip="프로젝트 및 페인 찾기">
                     <FontIcon FontSize="12" Glyph="&#xE721;" />
                 </Button>
-                <Button x:Name="DensityButton" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="간단 보기 전환">
+                <Button x:Name="DensityButton" Width="27" Height="28" Padding="0" ToolTipService.ToolTip="간단 보기 전환">
                     <FontIcon FontSize="12" Glyph="&#xE8FD;" />
-                </Button>
-                <Button x:Name="OrganizeButton"
-                        Width="28"
-                        Height="28"
-                        Padding="0"
-                        Click="_OrganizeClicked"
-                        ToolTipService.ToolTip="프로젝트 관리 (순서/폴더)">
-                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                              FontSize="12"
-                              Glyph="&#xE713;" />
-                </Button>
-                <Button x:Name="AddProjectButton"
-                        Width="28"
-                        Height="28"
-                        Padding="0"
-                        Click="_AddProjectClicked"
-                        ToolTipService.ToolTip="Add Project">
-                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                              FontSize="12"
-                              Glyph="&#xE710;" />
                 </Button>
             </StackPanel>
         </Grid>
 
-        <StackPanel Grid.Row="1" x:Name="ViewPanel" Padding="8,3,8,5">
+        <ScrollViewer x:Name="LayoutScroller" Grid.Row="1" MaxHeight="240" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="LayoutListPanel" Padding="6,4,6,0" Spacing="2"/>
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" x:Name="ViewPanel" Padding="8,3,8,5">
+            <Grid Margin="2,0,0,4">
+                <TextBlock x:Name="ProjectsLabel" Text="PROJECTS" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Button x:Name="OrganizeButton" HorizontalAlignment="Right" Width="24" Height="22" Padding="0" Click="_OrganizeClicked" ToolTipService.ToolTip="프로젝트 관리 (순서/폴더)">
+                    <FontIcon FontSize="12" Glyph="&#xE713;" />
+                </Button>
+            </Grid>
             <StackPanel Orientation="Horizontal" Spacing="4">
                 <Button x:Name="FilterAll" Content="전체" FontSize="12" Padding="10,3"/>
                 <Button x:Name="FilterOpen" Content="활성" FontSize="12" Padding="10,3"/>
@@ -70,9 +51,11 @@
             </StackPanel>
             <TextBox x:Name="SearchBox" Visibility="Collapsed" Margin="0,5,0,0" PlaceholderText="프로젝트 · 페인 검색"/>
         </StackPanel>
-        <!-- Project list -->
+        <ScrollViewer x:Name="PinScroller" Grid.Row="3" MaxHeight="180" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="PinnedListPanel" Margin="6,0" Spacing="2"/>
+        </ScrollViewer>
         <ScrollViewer x:Name="SidebarBodyPanel"
-                      Grid.Row="2"
+                      Grid.Row="4"
                       Background="#252535"
                       HorizontalScrollBarVisibility="Disabled"
                       VerticalScrollBarVisibility="Auto">
@@ -83,7 +66,7 @@
 
         <!-- Settings button -->
         <Border x:Name="SidebarFooterPanel"
-                Grid.Row="3"
+                Grid.Row="5"
                 Background="#1A1A2A"
                 BorderThickness="0">
             <Button x:Name="SettingsButton"

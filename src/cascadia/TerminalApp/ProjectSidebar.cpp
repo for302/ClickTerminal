@@ -233,7 +233,18 @@ namespace winrt::TerminalApp::implementation
             });
             folders.Items().Append(action);
         }
-        SidebarHeaderPanel().ContextFlyout(folders);
+        ProjectsLabel().ContextFlyout(folders);
+        AddLayoutButton().Click([weak](const IInspectable&, const RoutedEventArgs&) {
+            if (auto self = weak.get()) self->AddLayoutRequested.raise(*self, hstring{});
+        });
+        SizeChanged([weak](const IInspectable&, const SizeChangedEventArgs& args) {
+            if (auto self = weak.get())
+            {
+                const double available = std::max(0.0, static_cast<double>(args.NewSize().Height) - 195.0);
+                self->LayoutScroller().MaxHeight(available * 0.45);
+                self->PinScroller().MaxHeight(available * 0.32);
+            }
+        });
         ToolTipService::SetToolTip(ProjectsLabel(), box_value(L"우클릭으로 모든 그룹 펼치기 또는 접기"));
         wire(FilterAll(), 0);
         wire(FilterOpen(), 1);
@@ -295,6 +306,8 @@ namespace winrt::TerminalApp::implementation
         try
         {
             SidebarHeaderPanel().Background(MakeBrush(c.SidebarHeaderBg));
+            LayoutScroller().Background(MakeBrush(c.SidebarBg));
+            PinScroller().Background(MakeBrush(c.SidebarBg));
             SidebarBodyPanel().Background(MakeBrush(c.SidebarBg));
             ViewPanel().Background(MakeBrush(c.SidebarBg));
             SidebarFooterPanel().Background(MakeBrush(c.SidebarHeaderBg));
@@ -412,18 +425,17 @@ namespace winrt::TerminalApp::implementation
             if (running != items.end())
             {
                 _activeSessions[id] = true;
-                if (!previous[id] && !_compact) rebuild = true;
-                const auto usage = items.size() == 1 ? std::pair{ running->used, running->total } : std::pair<uint32_t, uint32_t>{};
-                _contextUsage[id] = usage;
-                if (const auto meter = _meterControls.find(id); meter != _meterControls.end())
+                auto& usage = _contextUsage[id];
+                for (const auto& item : items)
                 {
-                    meter->second.Visibility(usage.second ? Visibility::Visible : Visibility::Collapsed);
-                    if (usage.second) winrt::get_self<implementation::ContextMeter>(meter->second)->SetUsage(usage.first, usage.second);
+                    if (item.aiRunning && item.total &&
+                        (!usage.second || uint64_t{ item.used } * usage.second > uint64_t{ usage.first } * item.total))
+                        usage = { item.used, item.total };
                 }
             }
         }
         if (_filter && !old.empty()) rebuild = true;
-        if (!_compact && previous != _activeSessions) rebuild = true;
+        if (previous != _activeSessions) rebuild = true;
         if (rebuild || SearchBox().Visibility() == Visibility::Visible) _BuildProjectList();
         else _RefreshBadges();
     }
@@ -445,9 +457,12 @@ namespace winrt::TerminalApp::implementation
             }
             const auto& items = it->second;
             const auto waiting = WaitingCount(items);
-            auto& count = groups[p.FolderId];
-            count.first += items.size();
-            count.second += waiting;
+            if (!p.Pinned)
+            {
+                auto& count = groups[p.FolderId];
+                count.first += items.size();
+                count.second += waiting;
+            }
             if (badge == _badges.end()) continue;
             auto state = items.front().state;
             for (const auto preferred : { State::Working, State::Error, State::Waiting })
@@ -460,11 +475,22 @@ namespace winrt::TerminalApp::implementation
             if (state == State::Error) color = light ? L"#B82020" : L"#FF8E8E";
             const auto& label = badge->second;
             label.Visibility(Visibility::Visible);
-            label.Text(hstring{ std::wstring{ StateLabel(state) } + L" " + std::to_wstring(waiting ? waiting : items.size()) });
+            // Keep the title readable even with a meter, a pin and multiple open panes.
+            std::wstring marker(1, StateLabel(state)[0]);
+            if (items.size() > 1) marker += L" " + std::to_wstring(waiting ? waiting : items.size());
+            label.Text(hstring{ marker });
             label.Foreground(MakeBrush(color));
             std::wstring tip;
             for (size_t i = 0; i < items.size(); ++i) tip += (i ? L"\n" : L"") + PaneLabel(items[i], i);
             ToolTipService::SetToolTip(label, box_value(hstring{ tip }));
+            if (auto meter = _meterControls.find(p.Id); meter != _meterControls.end() && _contextUsage.count(p.Id))
+            {
+                const auto [used, total] = _contextUsage.at(p.Id);
+                winrt::get_self<implementation::ContextMeter>(meter->second)->SetUsage(used, total);
+                auto title = total ? L"컨텍스트 · 최고 사용률 (" + std::to_wstring(used) + L" / " +
+                                     std::to_wstring(total) + L" 토큰)" : std::wstring{ L"컨텍스트 정보 대기 중" };
+                ToolTipService::SetToolTip(meter->second, box_value(hstring{ title + L"\n" + tip }));
+            }
         }
         for (const auto& folder : _projectManager->GetFolders())
         {
@@ -593,6 +619,9 @@ namespace winrt::TerminalApp::implementation
         _cards.clear();
         _meterControls.clear();
         ProjectListPanel().Children().Clear();
+        PinnedListPanel().Children().Clear();
+        LayoutListPanel().Children().Clear();
+        _BuildLayoutSection();
         FilterAll().Opacity(_filter == 0 ? 1 : 0.65);
         FilterOpen().Opacity(_filter == 1 ? 1 : 0.65);
         FilterWaiting().Opacity(_filter == 2 ? 1 : 0.65);
@@ -602,7 +631,7 @@ namespace winrt::TerminalApp::implementation
             _SearchResults();
             return;
         }
-        if (!_filter) _BuildLayoutSection();
+
 
         auto projects = _projectManager->GetAllProjects(); // Order asc
         auto folders  = _projectManager->GetFolders();     // Order asc
@@ -630,6 +659,14 @@ namespace winrt::TerminalApp::implementation
             ProjectListPanel().Children().Append(emptyText);
             return;
         }
+
+        for (const auto& project : projects)
+            if (project.Pinned) PinnedListPanel().Children().Append(_BuildProjectCard(project));
+        std::erase_if(folders, [&](const auto& folder) {
+            return std::any_of(projects.begin(), projects.end(), [&](const auto& p) { return p.Pinned && p.FolderId == folder.Id; }) &&
+                   std::none_of(projects.begin(), projects.end(), [&](const auto& p) { return !p.Pinned && p.FolderId == folder.Id; });
+        });
+        std::erase_if(projects, [](const auto& p) { return p.Pinned; });
 
         auto isKnownFolder = [&folders](const std::wstring& fid) {
             return std::any_of(folders.begin(), folders.end(),
@@ -736,16 +773,14 @@ namespace winrt::TerminalApp::implementation
     {
         auto layouts = _layoutManager->GetAllLayouts();
 
-        // Header row: [LAYOUTS ......... ⚙(reorder) +(add)]
+        // Header row: [LAYOUTS ......... ⚙(reorder)]
         // Always shown so layouts can be added even when none exist yet.
         Grid headerRow;
         {
             ColumnDefinition hc0; hc0.Width(MakeStar());
             ColumnDefinition hc1; hc1.Width(MakeAuto());
-            ColumnDefinition hc2; hc2.Width(MakeAuto());
             headerRow.ColumnDefinitions().Append(hc0);
             headerRow.ColumnDefinitions().Append(hc1);
-            headerRow.ColumnDefinitions().Append(hc2);
             headerRow.Margin({ 2, 2, 2, 4 });
 
             TextBlock sectionLabel;
@@ -758,8 +793,8 @@ namespace winrt::TerminalApp::implementation
                     self->_BuildProjectList();
                 }
             });
-            sectionLabel.FontSize(9.0);
-            sectionLabel.Opacity(0.45);
+            sectionLabel.FontSize(11.0);
+            sectionLabel.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
             sectionLabel.VerticalAlignment(VerticalAlignment::Center);
             sectionLabel.Foreground(MakeBrush(_activeTheme.Colors.SidebarTextMuted));
             Grid::SetColumn(sectionLabel, 0);
@@ -794,31 +829,20 @@ namespace winrt::TerminalApp::implementation
             Grid::SetColumn(reorderBtn, 1);
             headerRow.Children().Append(reorderBtn);
 
-            // + add-layout button (moved here from the tab row's CTux logo area)
-            auto addBtn = makeHeaderBtn(L"\xE710", L"레이아웃 추가");
-            {
-                auto weakSelf = get_weak();
-                addBtn.Click([weakSelf](const winrt::Windows::Foundation::IInspectable&, const RoutedEventArgs&) {
-                    if (auto self = weakSelf.get())
-                        self->AddLayoutRequested.raise(*self, hstring{});
-                });
-            }
-            Grid::SetColumn(addBtn, 2);
-            headerRow.Children().Append(addBtn);
         }
-        ProjectListPanel().Children().Append(headerRow);
+        LayoutListPanel().Children().Append(headerRow);
         if (_layoutsCollapsed) return;
 
         for (const auto& layout : layouts)
-            ProjectListPanel().Children().Append(_BuildLayoutCard(layout));
+            LayoutListPanel().Children().Append(_BuildLayoutCard(layout));
 
         Border sep;
         sep.Height(1.0);
-        sep.Margin({ 0, 8, 0, 6 });
+        sep.Margin({ 0, 4, 0, 0 });
         SolidColorBrush sepBrush;
         sepBrush.Color({ 45, 200, 200, 200 });
         sep.Background(sepBrush);
-        ProjectListPanel().Children().Append(sep);
+        LayoutListPanel().Children().Append(sep);
     }
 
     winrt::Windows::UI::Xaml::UIElement ProjectSidebar::_BuildLayoutCard(const ClickTerminal::Layout& layout)
@@ -923,7 +947,7 @@ namespace winrt::TerminalApp::implementation
 
         // Outer border/card — slightly lighter/darker than sidebar body based on theme
         Border outer;
-        outer.Padding({ 10, 8, 10, 8 });
+        outer.Padding({ 8, 5, 8, 5 });
         outer.Margin({ 0, 0, 0, 2 });
         outer.CornerRadius({ 6, 6, 6, 6 });
         outer.Background(SolidColorBrush{ CardColor(_activeTheme.Colors.SidebarBg, _activeTheme.IsLightMode) });
@@ -931,12 +955,7 @@ namespace winrt::TerminalApp::implementation
         _cards.emplace(projectId, outer);
         _Highlight(projectId);
 
-        // Main vertical stack
-        StackPanel panel;
-        panel.Orientation(Orientation::Vertical);
-        panel.Spacing(4.0);
-
-        // --- Name + type + menu row ---
+        // Title, session status, pin, actions and context. Only the path occupies row two.
         Grid nameRow;
         ColumnDefinition c1; c1.Width(MakeStar());
         ColumnDefinition c2; c2.Width(MakeAuto());
@@ -944,6 +963,18 @@ namespace winrt::TerminalApp::implementation
         nameRow.ColumnDefinitions().Append(c1);
         nameRow.ColumnDefinitions().Append(c2);
         nameRow.ColumnDefinitions().Append(c3);
+        for (int i = 0; i < 2; ++i)
+        {
+            ColumnDefinition col;
+            col.Width(MakeAuto());
+            nameRow.ColumnDefinitions().Append(col);
+        }
+        RowDefinition top;
+        top.Height(MakeAuto());
+        nameRow.RowDefinitions().Append(top);
+        RowDefinition bottom;
+        bottom.Height(MakeAuto());
+        nameRow.RowDefinitions().Append(bottom);
 
         TextBlock nameText;
         nameText.Text(project.Name);
@@ -965,31 +996,44 @@ namespace winrt::TerminalApp::implementation
         });
         nameRow.Children().Append(jump);
 
-        const wchar_t* typeLabel = L"web";
-        if (project.Type == ClickTerminal::ProjectType::App)        typeLabel = L"app";
-        else if (project.Type == ClickTerminal::ProjectType::AIWorkflow) typeLabel = L"cowork";
-
-        TextBlock typeBadge;
-        typeBadge.Text(typeLabel);
-        typeBadge.FontSize(9.0);
-        typeBadge.Opacity(0.55);
-        typeBadge.VerticalAlignment(VerticalAlignment::Center);
-        typeBadge.Margin({ 4, 0, 0, 0 });
-        typeBadge.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-        if (!_compact)
-        {
-            Grid::SetColumn(typeBadge, 1);
-            nameRow.Children().Append(typeBadge);
-        }
         TextBlock badge;
         badge.FontSize(11);
+        badge.Margin({ 3, 0, 4, 0 });
         badge.VerticalAlignment(VerticalAlignment::Center);
         badge.Visibility(Visibility::Collapsed);
         badge.Tapped([projectId, weak = get_weak()](const IInspectable& sender, const Windows::UI::Xaml::Input::TappedRoutedEventArgs&) {
             if (auto self = weak.get()) self->_Choose(projectId, sender.as<FrameworkElement>());
         });
         _badges.emplace(projectId, badge);
-        // Keep project actions reachable at both densities.
+        Grid::SetColumn(badge, 1);
+        nameRow.Children().Append(badge);
+        Button pin;
+        FontIcon pinIcon;
+        pinIcon.FontFamily(Media::FontFamily{ L"Segoe MDL2 Assets" });
+        pinIcon.Glyph(project.Pinned ? L"\xE77A" : L"\xE718");
+        pinIcon.FontSize(11);
+        pin.Content(pinIcon);
+        pin.Width(22);
+        pin.Height(22);
+        pin.Padding({ 0, 0, 0, 0 });
+        pin.Opacity(project.Pinned ? 1.0 : 0.65);
+        ToolTipService::SetToolTip(pin, box_value(hstring{ project.Pinned ? L"고정 해제" : L"상단 고정" }));
+        pin.Click([projectId, weak = get_weak()](auto&&, auto&&) {
+            if (auto self = weak.get())
+            {
+                auto& pm = *self->_projectManager;
+                if (auto item = pm.GetProjectById(projectId))
+                {
+                    item->Pinned = !item->Pinned;
+                    pm.UpdateProject(*item);
+                    pm.SaveProjects();
+                    self->_BuildProjectList();
+                }
+            }
+        });
+        Grid::SetColumn(pin, 2);
+        nameRow.Children().Append(pin);
+
         Button menuBtn;
         FontIcon gearMenuIcon;
         gearMenuIcon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));
@@ -1004,6 +1048,35 @@ namespace winrt::TerminalApp::implementation
         menuBtn.Margin({ 2, 0, 0, 0 });
         ToolTipService::SetToolTip(menuBtn, box_value(L"프로젝트 메뉴"));
         MenuFlyout actions;
+        MenuFlyoutItem terminal;
+        terminal.Text(L"새 터미널 열기");
+        terminal.Click([projectId, weak = get_weak()](auto&&, auto&&) {
+            if (auto self = weak.get()) self->OpenTerminalRequested.raise(*self, hstring{ projectId });
+        });
+        actions.Items().Append(terminal);
+        if (isActive)
+        {
+            MenuFlyoutItem stop;
+            stop.Text(L"이 프로젝트의 AI 모두 중지");
+            stop.Click([projectId, weak = get_weak()](auto&&, auto&&) {
+                if (auto self = weak.get()) self->StopAIRequested.raise(*self, hstring{ projectId });
+            });
+            actions.Items().Append(stop);
+        }
+        auto link = [&](const std::wstring& title, const std::wstring& url) {
+            if (url.empty()) return;
+            MenuFlyoutItem entry;
+            entry.Text(hstring{ title.empty() ? url : title });
+            entry.Click([url, weak = get_weak()](auto&&, auto&&) {
+                if (auto self = weak.get()) self->OpenUrlRequested.raise(*self, hstring{ url });
+            });
+            actions.Items().Append(entry);
+        };
+        link(L"Dev URL", project.DevUrl);
+        link(L"Deploy URL", project.DeployUrl);
+        link(L"Git URL", project.GitUrl);
+        for (auto port : project.Ports) link(L":" + std::to_wstring(port), L"http://localhost:" + std::to_wstring(port));
+        for (const auto& url : project.Urls) link(url.Label, url.Url);
         if (!project.AIConfig.DefaultTool.empty())
         {
             MenuFlyoutItem start;
@@ -1023,168 +1096,30 @@ namespace winrt::TerminalApp::implementation
         actions.Items().Append(edit);
         menuBtn.Flyout(actions);
 
-        Grid::SetColumn(menuBtn, 2);
+        Grid::SetColumn(menuBtn, 3);
         nameRow.Children().Append(menuBtn);
-        if (_compact)
+        if (!_compact)
         {
-            Grid::SetColumn(badge, 1);
-            nameRow.Children().Append(badge);
-            outer.Child(nameRow);
-            return outer;
+            TextBlock pathText;
+            pathText.Text(project.FolderPath);
+            pathText.FontSize(10.0);
+            pathText.TextTrimming(TextTrimming::CharacterEllipsis);
+            pathText.Foreground(MakeBrush(_activeTheme.Colors.SidebarTextMuted));
+            Grid::SetRow(pathText, 1);
+            Grid::SetColumnSpan(pathText, 4);
+            nameRow.Children().Append(pathText);
         }
-        panel.Children().Append(badge);
-
-        // URL icon buttons — to the right of gear
+        if (isActive)
         {
-            auto addUrlIcon = [&](const wchar_t* glyph, const wchar_t* tip, const std::wstring& url) {
-                ColumnDefinition urlCol; urlCol.Width(MakeAuto());
-                nameRow.ColumnDefinitions().Append(urlCol);
-                int col = static_cast<int>(nameRow.ColumnDefinitions().Size()) - 1;
-
-                Button ubtn;
-                FontIcon uicon;
-                uicon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));
-                uicon.Glyph(glyph);
-                uicon.FontSize(11.0);
-                uicon.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-                ubtn.Content(uicon);
-                ubtn.Width(22);
-                ubtn.Height(22);
-                ubtn.Padding({ 0, 0, 0, 0 });
-                ubtn.BorderThickness({ 0, 0, 0, 0 });
-                ubtn.VerticalAlignment(VerticalAlignment::Center);
-                ubtn.Margin({ 2, 0, 0, 0 });
-                ToolTipService::SetToolTip(ubtn, winrt::box_value(winrt::hstring{ tip }));
-                auto u = url;
-                ubtn.Click([u, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
-                    if (auto self = weakSelf.get())
-                        self->OpenUrlRequested.raise(*self, hstring{ u });
-                });
-                Grid::SetColumn(ubtn, col);
-                nameRow.Children().Append(ubtn);
-            };
-            if (!project.DevUrl.empty())    addUrlIcon(L"\xE71B", L"Dev URL",    project.DevUrl);
-            if (!project.DeployUrl.empty()) addUrlIcon(L"\xE774", L"Deploy URL", project.DeployUrl);
-            if (!project.GitUrl.empty())    addUrlIcon(L"\xE943", L"Git URL",    project.GitUrl);
+            winrt::TerminalApp::ContextMeter meter;
+            meter.Margin({ 4, 0, 0, 0 });
+            meter.VerticalAlignment(VerticalAlignment::Center);
+            Grid::SetColumn(meter, 4);
+            Grid::SetRowSpan(meter, 2);
+            _meterControls.emplace(projectId, meter);
+            nameRow.Children().Append(meter);
         }
-
-        panel.Children().Append(nameRow);
-
-        // --- Folder path ---
-        TextBlock pathText;
-        pathText.Text(project.FolderPath);
-        pathText.FontSize(10.0);
-        pathText.TextTrimming(TextTrimming::CharacterEllipsis);
-        pathText.Opacity(0.5);
-        pathText.Foreground(MakeBrush(_activeTheme.Colors.SidebarTextMuted));
-        panel.Children().Append(pathText);
-
-        // --- Ports / URLs ---
-        if (!project.Ports.empty() || !project.Urls.empty())
-        {
-            StackPanel portsRow;
-            portsRow.Orientation(Orientation::Horizontal);
-            portsRow.Margin({ 0, 2, 0, 0 });
-            portsRow.Spacing(2.0);
-
-            // Show configured ports as clickable localhost links
-            for (auto port : project.Ports)
-            {
-                HyperlinkButton portLink;
-                portLink.NavigateUri(Uri{ hstring{ L"http://localhost:" + std::to_wstring(port) } });
-                portLink.Padding({ 0, 0, 0, 0 });
-                TextBlock portText;
-                portText.Text(L":" + std::to_wstring(port));
-                portText.FontSize(10.0);
-                portText.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-                portLink.Content(portText);
-                portsRow.Children().Append(portLink);
-            }
-
-            for (const auto& url : project.Urls)
-            {
-                HyperlinkButton urlLink;
-                urlLink.NavigateUri(Uri{ hstring{ url.Url } });
-                urlLink.Padding({ 0, 0, 0, 0 });
-                TextBlock urlText;
-                urlText.Text(url.Label);
-                urlText.FontSize(10.0);
-                urlText.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-                urlLink.Content(urlText);
-                portsRow.Children().Append(urlLink);
-            }
-
-            panel.Children().Append(portsRow);
-        }
-
-        // --- Action buttons ---
-        StackPanel btnRow;
-        btnRow.Orientation(Orientation::Horizontal);
-        btnRow.Spacing(4.0);
-        btnRow.Margin({ 0, 6, 0, 0 });
-
-        // Open Terminal button
-        Button openBtn;
-        openBtn.Content(box_value(L"Terminal"));
-        openBtn.FontSize(11.0);
-        openBtn.Padding({ 8, 3, 8, 3 });
-        openBtn.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-        openBtn.Click([projectId, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
-            if (auto self = weakSelf.get())
-                self->OpenTerminalRequested.raise(*self, hstring{ projectId });
-        });
-        btnRow.Children().Append(openBtn);
-
-        // AI tool button(s)
-        if (!project.AIConfig.DefaultTool.empty())
-        {
-            auto toolName = project.AIConfig.DefaultTool;
-
-            if (!isActive)
-            {
-                Button aiBtn;
-                aiBtn.Content(box_value(hstring{ toolName }));
-                aiBtn.FontSize(11.0);
-                aiBtn.Padding({ 8, 3, 8, 3 });
-                aiBtn.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-                aiBtn.Click([projectId, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
-                    if (auto self = weakSelf.get())
-                        self->StartAIRequested.raise(*self, hstring{ projectId });
-                });
-                btnRow.Children().Append(aiBtn);
-            }
-            else
-            {
-                // Stop button
-                Button stopBtn;
-                stopBtn.Content(box_value(L"Stop"));
-                stopBtn.FontSize(11.0);
-                stopBtn.Padding({ 8, 3, 8, 3 });
-                stopBtn.Foreground(MakeBrush(_activeTheme.Colors.SidebarText));
-                stopBtn.Click([projectId, weakSelf = get_weak()](const IInspectable&, const RoutedEventArgs&) {
-                    if (auto self = weakSelf.get())
-                        self->StopAIRequested.raise(*self, hstring{ projectId });
-                });
-                btnRow.Children().Append(stopBtn);
-
-                // Context meter
-                winrt::TerminalApp::ContextMeter meter;
-                if (_contextUsage.count(projectId) && _contextUsage.at(projectId).second)
-                {
-                    auto [used, total] = _contextUsage.at(projectId);
-                    winrt::get_self<implementation::ContextMeter>(meter)->SetUsage(used, total);
-                }
-                else meter.Visibility(Visibility::Collapsed);
-                meter.Margin({ 4, 0, 0, 0 });
-                meter.VerticalAlignment(VerticalAlignment::Center);
-                _meterControls[projectId] = meter;
-                btnRow.Children().Append(meter);
-            }
-        }
-
-        panel.Children().Append(btnRow);
-        outer.Child(panel);
-
+        outer.Child(nameRow);
         return outer;
     }
 

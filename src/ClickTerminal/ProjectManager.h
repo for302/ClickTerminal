@@ -70,6 +70,7 @@ namespace ClickTerminal
 
         // Sidebar ordering / grouping
         uint32_t                  Order{ 0 };
+        bool                      Pinned{ false };
         std::wstring              FolderId;    // empty = root (no folder)
 
         // Terminal

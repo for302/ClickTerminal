@@ -14,13 +14,6 @@ namespace winrt::TerminalApp::implementation
         void SetUsage(uint32_t usedTokens, uint32_t totalTokens);
         void Reset();
 
-    private:
-        uint32_t _usedTokens{ 0 };
-        uint32_t _totalTokens{ 0 };
-
-        void _UpdateSegments();
-        winrt::Windows::UI::Xaml::Shapes::Rectangle _GetSegment(int index);
-        winrt::Windows::UI::Xaml::Media::Brush _AccentBrush();
     };
 }
 

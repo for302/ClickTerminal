@@ -469,6 +469,7 @@ namespace ClickTerminal
             {
                 project.Order = projectIndex;
             }
+            project.Pinned = pj["pinned"].isBool() && pj["pinned"].asBool();
             project.FolderId = NarrowToWide(pj.get("folderId", "").asString());
 
             const auto& typeStr = pj.get("type", "web").asString();
@@ -578,6 +579,7 @@ namespace ClickTerminal
             pj["type"] = typeStr;
 
             pj["order"] = p.Order;
+            if (p.Pinned) pj["pinned"] = true;
             if (!p.FolderId.empty()) pj["folderId"] = WideToNarrow(p.FolderId);
 
             if (!p.DevUrl.empty())    pj["devUrl"]    = WideToNarrow(p.DevUrl);

@@ -60,6 +60,7 @@ namespace ClickTerminal
                 AgentSnapshot data;
                 if (value["tool"] == "claude") data.tool = L"claude";
                 else if (value["tool"] == "codex") data.tool = L"codex";
+                else if (value["tool"] == "gemini") data.tool = L"gemini";
                 if (value["revision"].isUInt64()) data.revision = value["revision"].asUInt64();
                 const auto& phase = value["phase"];
                 if (phase == "running") data.phase = AgentPhase::Running;
@@ -67,7 +68,12 @@ namespace ClickTerminal
                 else if (phase == "idle") data.phase = AgentPhase::Idle;
                 else if (phase == "exited") data.phase = AgentPhase::Exited;
                 else if (phase == "error") data.phase = AgentPhase::Error;
-                if (data.phase != AgentPhase::Exited && data.tool != L"codex")
+                if (data.phase != AgentPhase::Exited && value["used"].isUInt() && value["total"].isUInt())
+                {
+                    data.used = value["used"].asUInt();
+                    data.total = value["total"].asUInt();
+                }
+                if (data.phase != AgentPhase::Exited && (data.tool.empty() || data.tool == L"claude"))
                 {
                     const auto ctx = _readFile(_directory / (name + L".ctx"));
                     if (ctx["total"].isUInt() && ctx["used"].isUInt() &&

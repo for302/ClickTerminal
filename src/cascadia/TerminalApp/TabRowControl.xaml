@@ -34,7 +34,7 @@
                     <StackPanel Orientation="Horizontal"
                                 VerticalAlignment="Center">
                         <TextBlock x:Name="CTuxHeaderText"
-                                   Text="CTux v0.060"
+                                   Text="CTux v0.061"
                                    FontSize="14"
                                    FontWeight="Bold"
                                    VerticalAlignment="Center"
